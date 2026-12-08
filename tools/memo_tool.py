@@ -12,11 +12,11 @@ from PySide6.QtWidgets import (
     QLabel, QPushButton, QScrollArea, QFrame,
     QLineEdit, QSizePolicy,
 )
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui  import QColor
+from PySide6.QtCore import Qt, Signal
 
 import util.theme as _theme
 import config as _cfg
+from gift.gift_info import get_gift_id
 from util.widgets import ThemedToggle
 from util.models import GiftMessage, FollowMessage, LikeMessage, FansclubMessage
 
@@ -67,21 +67,6 @@ def _qss():
     """
 
 
-# _Toggle 已移至 widgets.ThemedToggle，下面直接使用
-
-
-def _gift_diamonds(msg: GiftMessage) -> int | None:
-    from gift.gift_info import get_diamonds, all_gifts
-    d = get_diamonds(msg.gift)
-    if d is not None:
-        return d
-    if msg.gift_id:
-        for info in all_gifts().values():
-            if info.get("gift_id") == msg.gift_id:
-                return info.get("price")
-    return None
-
-
 def _row(label_text: str, widget: QWidget) -> QHBoxLayout:
     row = QHBoxLayout()
     lbl = QLabel(label_text)
@@ -96,29 +81,26 @@ def _row(label_text: str, widget: QWidget) -> QHBoxLayout:
 # 列表条目
 # ─────────────────────────────────────────────
 class _MemoItem(QFrame):
-    """
-    单条备忘录条目。点击整行消除。
-    stackable=True 的条目支持 add_count() 更新数量。
-    """
+    """单条备忘录记录，点击整行消除。"""
+    dismissed = Signal(object)
 
-    def __init__(self, text: str, stackable=False,
-                 count=1, fmt: str = "", parent=None):
+    def __init__(self, text: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName("MemoItem")
         self.setCursor(Qt.PointingHandCursor)
-        self._stackable = stackable
-        self._count     = count
-        self._fmt       = fmt           # e.g. "[{user}] 送了 {count} 个 [{gift}]"
-        self._base_text = text          # 第一次的完整文字（不带数量）
+        self.count = 0
+        self.stack_key = None
+        self.used_catalog_price = False
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 8, 8)
         lay.setSpacing(8)
 
-        self._lbl = QLabel(text)
-        self._lbl.setWordWrap(True)
-        self._lbl.setStyleSheet("background:transparent;")
-        lay.addWidget(self._lbl, stretch=1)
+        self.label = QLabel(text)
+        self.label.setTextFormat(Qt.PlainText)
+        self.label.setWordWrap(True)
+        self.label.setStyleSheet("background:transparent;")
+        lay.addWidget(self.label, stretch=1)
 
         x_btn = QPushButton("×")
         x_btn.setFixedSize(24, 24)
@@ -142,19 +124,13 @@ class _MemoItem(QFrame):
             #MemoItem:hover {{ background: {C["hover"]}; }}
         """)
 
-    def add_count(self, delta: int):
-        """叠加数量并更新显示文字。"""
-        if not self._stackable or not self._fmt:
-            return
-        self._count += delta
-        self._lbl.setText(self._fmt.format(count=self._count))
-
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._dismiss()
 
     def _dismiss(self):
-        if self.parent() and hasattr(self.parent(), "layout"):
+        if self.parent() is not None:
+            self.dismissed.emit(self)
             self.setParent(None)
             self.deleteLater()
 
@@ -184,7 +160,7 @@ class _SettingsTab(QWidget):
             [
                 ("启用", ThemedToggle(_K["gift_on"])),
                 ("叠加", ThemedToggle(_K["gift_stack"])),
-                ("最低钻石数", self._make_diamond_input()),
+                ("最低单价（钻石）", self._make_diamond_input()),
             ]
         ))
 
@@ -295,7 +271,7 @@ class _SettingsTab(QWidget):
         # 把自定义文字传给主窗口
         win = self.window()
         if hasattr(win, "_add_item"):
-            win._add_item("custom", text)
+            win._add_item(text)
         self._custom_input.clear()
 
 
@@ -373,7 +349,7 @@ from tools import register_tool
 from tools.tool_common import ToolSingleton
 
 
-@register_tool(name="备忘录", desc="将礼物、关注、点赞记录为可消除的列表条目",
+@register_tool(name="备忘录", desc="查看礼物数量和钻石价值，记录关注与点赞",
                icon="📋", order=0)
 class MemoTool(ToolSingleton, QMainWindow):
     """
@@ -390,7 +366,7 @@ class MemoTool(ToolSingleton, QMainWindow):
         self.resize(420, 620)
 
         # key → _MemoItem，用于叠加查找
-        self._item_map: dict[str, _MemoItem] = {}
+        self._item_map: dict[tuple, _MemoItem] = {}
 
         self._build()
         self.setStyleSheet(_qss())
@@ -457,33 +433,25 @@ class MemoTool(ToolSingleton, QMainWindow):
         elif isinstance(msg, FansclubMessage):
             self._handle_fansclub(msg)
 
-    def _handle_gift(self, msg):
-        if not _cfg.get(_K["gift_on"], True):
+    def _handle_gift(self, msg: GiftMessage):
+        if not _cfg.get(_K["gift_on"], True) or msg.count <= 0:
             return
 
-        # 钻石过滤
+        price = msg.unit_diamonds
         min_dia = _cfg.get(_K["gift_min_dia"], 0)
-        if min_dia > 0:
-            diamonds = _gift_diamonds(msg)
-            if diamonds is not None and diamonds < min_dia:
-                return
+        if price is not None and price < min_dia:
+            return
 
-        stack = _cfg.get(_K["gift_stack"], True)
-        key   = f"gift:{msg.user}:{msg.gift}"
-        fmt   = f"[{msg.user}] 送了 {{count}} 个 {msg.gift}"
-        text  = fmt.format(count=msg.count)
-
-        if stack and key in self._item_map:
-            w = self._item_map[key]
-            if w.parent():
-                w.add_count(msg.count)
-                return
-            else:
-                del self._item_map[key]
-
-        item = _MemoItem(text, stackable=stack, count=msg.count, fmt=fmt)
-        self._item_map[key] = item
-        self._main_tab.add_item(item)
+        gift_key = msg.gift_id or get_gift_id(msg.gift) or msg.gift
+        key = ("gift", msg.user_id or msg.user, gift_key, price)
+        item = self._counted_item(key, msg.count, _cfg.get(_K["gift_stack"], True))
+        value = "价值未知"
+        if price is not None:
+            item.used_catalog_price |= msg.reported_unit_diamonds is None
+            value = f"单价 {price} 钻 · 合计 {price * item.count} 钻"
+            if item.used_catalog_price:
+                value += "（本地参考价）"
+        item.label.setText(f"[{msg.user}] 送了 {item.count} 个 {msg.display_name}\n{value}")
 
     def _handle_follow(self, msg):
         if not _cfg.get(_K["follow_on"], True):
@@ -500,28 +468,30 @@ class MemoTool(ToolSingleton, QMainWindow):
     def _handle_like(self, msg):
         if not _cfg.get(_K["like_on"], True):
             return
-        stack = _cfg.get(_K["like_stack"], True)
-        key   = f"like:{msg.user}"
-        fmt   = f"[{msg.user}] 点了 {{count}} 个赞"
-        text  = fmt.format(count=msg.count)
+        key = ("like", msg.user_id or msg.user)
+        item = self._counted_item(key, msg.count, _cfg.get(_K["like_stack"], True))
+        item.label.setText(f"[{msg.user}] 点了 {item.count} 个赞")
 
-        if stack and key in self._item_map:
-            w = self._item_map[key]
-            if w.parent():
-                w.add_count(msg.count)
-                return
+    def _counted_item(self, key: tuple, count: int, stack: bool) -> _MemoItem:
+        item = self._item_map.get(key) if stack else None
+        if item is None:
+            item = _MemoItem()
+            self._main_tab.add_item(item)
+            if stack:
+                item.stack_key = key
+                item.dismissed.connect(self._forget_item)
+                self._item_map[key] = item
             else:
-                del self._item_map[key]
+                self._item_map.pop(key, None)
+        item.count += count
+        return item
 
-        item = _MemoItem(text, stackable=stack, count=msg.count, fmt=fmt)
-        self._item_map[key] = item
-        self._main_tab.add_item(item)
+    def _forget_item(self, item: _MemoItem):
+        if self._item_map.get(item.stack_key) is item:
+            del self._item_map[item.stack_key]
 
-    def _add_item(self, key: str, text: str):
+    def _add_item(self, text: str):
         """自定义条目（由 _SettingsTab 调用）。"""
-        item = _MemoItem(text)
-        if key != "custom":
-            self._item_map[key] = item
-        self._main_tab.add_item(item)
+        self._main_tab.add_item(_MemoItem(text))
         # 自动切换到主页面
         self._switch(0)

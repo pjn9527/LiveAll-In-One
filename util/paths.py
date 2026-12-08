@@ -31,5 +31,9 @@ def log_dir() -> Path:
     return app_root() / "log"
 
 
+def room_anchors_file() -> Path:
+    return log_dir() / "room_anchors.json"
+
+
 def state_file() -> Path:
     return app_root() / "state.json"

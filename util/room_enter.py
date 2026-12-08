@@ -1,15 +1,16 @@
-"""解析抖音进房接口（webcast/room/web/enter 等）中的开播状态。"""
+"""从进房响应与直播页读取房间状态和主播资料。"""
 
 from __future__ import annotations
 
 import json
 import re
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from util.models import (
     ROOM_ENTER_STATUS_ENDED,
     ROOM_ENTER_STATUS_LIVING,
+    RoomAnchor,
     RoomEnterStatusMessage,
     is_living_enter_status,
 )
@@ -34,7 +35,62 @@ def _as_int(v: Any, default: int = 0) -> int:
         return default
 
 
-def parse_room_enter_payload(payload: Any) -> RoomEnterStatusMessage | None:
+def _text(value: Any) -> str:
+    return str(value).strip() if type(value) in (int, str) else ""
+
+
+def _number(*values: Any) -> str:
+    for value in values:
+        text = _text(value)
+        if text.isascii() and text.isdecimal() and text.strip("0"):
+            return text
+    return ""
+
+
+def _account_value(profile: dict, *keys: str) -> str:
+    for key in keys:
+        value = _text(profile.get(key))
+        if value and value != "0":
+            return value
+    return ""
+
+
+def enter_request_room(url: str) -> str:
+    query = parse_qs(urlsplit(url).query)
+    return _number(*(query.get("web_rid", []) + query.get("webRid", [])))
+
+
+def _room_details(room: dict, host: Any, room_status: int = 0) -> RoomEnterStatusMessage:
+    owner = room.get("owner")
+    profiles = [p for p in (owner, host) if isinstance(p, dict)]
+    uid = _number(room.get("owner_user_id_str"), room.get("ownerUserIdStr"),
+                  room.get("owner_user_id"), room.get("ownerUserId"))
+    nickname = douyin_id = sec_uid = ""
+    web_id = _number(room.get("web_rid"), room.get("webRid"))
+    for profile in profiles:
+        profile_uid = _number(profile.get("id_str"), profile.get("uid_str"), profile.get("idStr"),
+                              profile.get("uidStr"), profile.get("id"), profile.get("uid"))
+        profile_sec = _account_value(profile, "sec_uid", "secUid")
+        if (uid and profile_uid and uid != profile_uid) or (sec_uid and profile_sec and sec_uid != profile_sec):
+            continue
+        uid = uid or profile_uid
+        sec_uid = sec_uid or profile_sec
+        nickname = nickname or _text(profile.get("nickname"))
+        douyin_id = douyin_id or _account_value(profile, "unique_id", "uniqueId", "display_id", "displayId")
+        web_id = web_id or _number(profile.get("web_rid"), profile.get("webRid"))
+    return RoomEnterStatusMessage(
+        status=_as_int(room.get("status"), _as_int(room.get("status_str") or room.get("statusStr"))),
+        room_status=room_status,
+        title=_text(room.get("title")),
+        id_str=_number(room.get("id_str"), room.get("idStr"), room.get("id")),
+        web_room_id=web_id,
+        anchor=RoomAnchor(nickname, uid, douyin_id, sec_uid) if nickname or uid or douyin_id or sec_uid else None,
+    )
+
+
+def parse_room_enter_payload(
+    payload: Any, expected_room: str = "", requested_room: str = "",
+) -> RoomEnterStatusMessage | None:
     """
     从 enter 接口 JSON（dict / str / bytes）解析房间开播状态。
     成功时返回 RoomEnterStatusMessage；无法解析则返回 None。
@@ -62,29 +118,28 @@ def parse_room_enter_payload(payload: Any) -> RoomEnterStatusMessage | None:
         return None
 
     room_status = _as_int(data.get("room_status"), 0)
-    rooms = data.get("data")
-    room: dict | None = None
-    if isinstance(rooms, list) and rooms:
-        first = rooms[0]
-        if isinstance(first, dict):
-            room = first
-    elif isinstance(rooms, dict):
-        room = rooms
-
-    if room is None:
-        # 无房间对象：多数情况表示未开播 / 无场次
-        return RoomEnterStatusMessage(
-            status=ROOM_ENTER_STATUS_ENDED,
-            room_status=room_status,
-        )
-
-    status = _as_int(room.get("status"), _as_int(room.get("status_str"), 0))
-    return RoomEnterStatusMessage(
-        status=status,
-        room_status=room_status,
-        title=str(room.get("title") or ""),
-        id_str=str(room.get("id_str") or room.get("id") or ""),
-    )
+    rooms = data.get("data", data.get("room"))
+    candidates = [r for r in rooms if isinstance(r, dict)] if isinstance(rooms, list) else []
+    if isinstance(rooms, dict):
+        candidates = [rooms]
+    if not candidates:
+        if expected_room and requested_room and requested_room != expected_room:
+            return None
+        return RoomEnterStatusMessage(status=ROOM_ENTER_STATUS_ENDED, room_status=room_status)
+    for room in candidates:
+        # data.user 是单房间进房结果的主播，不能用于补全列表中的其他房间。
+        host = data.get("user") if len(candidates) == 1 else None
+        enter = _room_details(room, host, room_status)
+        if len(candidates) == 1:
+            enter.web_room_id = enter.web_room_id or _number(data.get("web_rid"), data.get("webRid"))
+        if requested_room and enter.web_room_id and requested_room != enter.web_room_id:
+            continue
+        if len(candidates) == 1:
+            enter.web_room_id = enter.web_room_id or requested_room
+        if (not expected_room or expected_room in (enter.web_room_id, enter.id_str)
+                or (not enter.web_room_id and len(candidates) == 1)):
+            return enter
+    return None
 
 
 def describe_enter_status(status: int) -> str:
@@ -121,17 +176,58 @@ def _walk_for_room_status(obj: Any, depth: int = 0) -> RoomEnterStatusMessage | 
     return None
 
 
+def _rendered_room(obj: Any, depth: int = 0) -> RoomEnterStatusMessage | None:
+    if depth > 10:
+        return None
+    if isinstance(obj, dict):
+        store = obj.get("roomStore")
+        info = store.get("roomInfo") if isinstance(store, dict) else None
+        if isinstance(info, dict) and isinstance(info.get("room"), dict):
+            result = _room_details(info["room"], info.get("anchor"))
+            result.web_room_id = result.web_room_id or _number(info.get("webRid"), info.get("web_rid"))
+            return result
+        wrappers = ("state", "app", "initialState", "props", "pageProps")
+        children = (v for k, v in obj.items() if k in wrappers or k.isdecimal())
+    elif isinstance(obj, list):
+        children = obj
+    else:
+        return None
+    for child in children:
+        found = _rendered_room(child, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
 def parse_render_data_text(raw: str) -> RoomEnterStatusMessage | None:
     """解析页面 #RENDER_DATA（常为 URL 编码 JSON）。"""
     if not raw:
         return None
     text = raw.strip()
+    # 新版页面把当前房间放在 JSON 数据块中。只解码数据，不执行脚本。
+    chunk = re.fullmatch(r"self\.__pace_f\.push\((\[.*\])\);?", text, re.S)
+    if chunk:
+        try:
+            packet = json.loads(chunk[1])
+            if not isinstance(packet, list) or len(packet) < 2 or not isinstance(packet[1], str):
+                return None
+            for line in packet[1].splitlines():
+                _, _, data = line.partition(":")
+                try:
+                    found = _rendered_room(json.loads(data))
+                except ValueError:
+                    continue
+                if found is not None:
+                    return found
+        except ValueError:
+            pass
+        return None
     for candidate in (text, unquote(text)):
         try:
             data = json.loads(candidate)
         except Exception:
             continue
-        found = _walk_for_room_status(data)
+        found = _rendered_room(data) or _walk_for_room_status(data)
         if found is not None:
             return found
         m = _STATUS_IN_HTML_RE.search(candidate)
@@ -143,23 +239,29 @@ def parse_render_data_text(raw: str) -> RoomEnterStatusMessage | None:
     return None
 
 
+async def rendered_room_from_page(page) -> RoomEnterStatusMessage | None:
+    scripts = await page.evaluate("""() => Array.from(document.scripts)
+        .filter(s => s.id === 'RENDER_DATA' || (s.textContent.includes('roomStore') &&
+                                                s.textContent.includes('self.__pace_f.push')))
+        .map(s => s.textContent)""")
+    fallback = None
+    for script in scripts or ():
+        result = parse_render_data_text(script)
+        if result and result.anchor:
+            return result
+        fallback = fallback or result
+    return fallback
+
+
 async def extract_room_status_from_page(page) -> RoomEnterStatusMessage | None:
     """
     enter 响应丢失时的兜底：读 RENDER_DATA / 页面文案。
     打包环境（系统 Chrome headless、无登录）更容易丢 XHR。
     """
     try:
-        raw = await page.evaluate(
-            """() => {
-                const el = document.getElementById('RENDER_DATA');
-                if (el && el.textContent) return el.textContent;
-                return null;
-            }"""
-        )
-        if raw:
-            found = parse_render_data_text(str(raw))
-            if found is not None:
-                return found
+        found = await rendered_room_from_page(page)
+        if found is not None and found.status in (ROOM_ENTER_STATUS_LIVING, ROOM_ENTER_STATUS_ENDED):
+            return found
     except Exception:
         pass
 

@@ -42,6 +42,7 @@ from util.log_util import get_listener_logger, make_msg_logger, on_connect_succe
 from util.models import CONTROL_STATUS_FINISH, ControlMessage, LiveMessage, is_living_enter_status
 from util.room_enter import (
     describe_enter_status,
+    enter_request_room,
     extract_room_status_from_page,
     is_room_enter_url,
     parse_room_enter_payload,
@@ -215,6 +216,7 @@ async def _run(
                 return
             if not is_room_enter_url(resp.url):
                 return
+            requested_room = enter_request_room(resp.url)
             body = None
             try:
                 body = await resp.text()
@@ -225,7 +227,7 @@ async def _run(
                 except Exception as e:
                     logger.debug(f"读取 enter 响应失败: {e}")
                     return
-            await _apply_enter(parse_room_enter_payload(body))
+            await _apply_enter(parse_room_enter_payload(body, live_id, requested_room))
 
         def on_websocket(ws):
             if "/push/v2/" not in ws.url:

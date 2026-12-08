@@ -64,12 +64,12 @@ class BaseSetting(QWidget):
 
 from pages.home_page     import HomePage
 from pages.tools_page    import ToolsPage, ToolsSettings
-from pages.settings_page import SettingsPage, SystemSettings
+from pages.settings_page import AccountSettings, SettingsPage, SystemSettings
 
 SETTINGS_PAGE = SettingsPage
 
 SETTINGS: list[type] = sorted(
-    [SystemSettings, ToolsSettings],
+    [SystemSettings, AccountSettings, ToolsSettings],
     key=lambda cls: cls.order,
 )
 

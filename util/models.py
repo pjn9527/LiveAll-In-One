@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from gift.gift_info import get_diamonds, get_gift_name, parse_diamonds, parse_gift_id
+
 # ─── /webcast/room/web/enter（及伴侣 room/enter）房间 status ───
 # 实测：开播 = 2，未开播/已结束 = 4
 ROOM_ENTER_STATUS_LIVING = 2
@@ -37,6 +39,25 @@ class GiftMessage:
     gift_id:    int = 0
     count:      int = 1
     repeat_end: int = -1   # 1=连击结束  0=中间帧  -1=未知
+    reported_unit_diamonds: int | None = None
+
+    def __post_init__(self):
+        self.gift_id = parse_gift_id(self.gift_id)
+        self.reported_unit_diamonds = parse_diamonds(self.reported_unit_diamonds)
+
+    @property
+    def unit_diamonds(self) -> int | None:
+        if self.reported_unit_diamonds is not None:
+            return self.reported_unit_diamonds
+        return get_diamonds(self.gift, self.gift_id)
+
+    @property
+    def display_name(self) -> str:
+        if self.gift:
+            return self.gift
+        if self.gift_id:
+            return get_gift_name(self.gift_id) or f"礼物 #{self.gift_id}"
+        return "未知礼物"
 
 
 @dataclass
@@ -114,6 +135,30 @@ class ControlMessage:
     status: int = 0  # CONTROL_STATUS_FINISH(3)=直播已结束
 
 
+@dataclass(frozen=True)
+class RoomAnchor:
+    nickname: str = ""
+    uid: str = ""
+    douyin_id: str = ""
+    sec_uid: str = ""
+
+    def updated(self, latest: "RoomAnchor") -> "RoomAnchor":
+        for previous, current in ((self.uid, latest.uid), (self.sec_uid, latest.sec_uid),
+                                  (self.douyin_id, latest.douyin_id)):
+            if previous and current:
+                if previous != current:
+                    return latest
+                break
+        return RoomAnchor(latest.nickname or self.nickname, latest.uid or self.uid,
+                          latest.douyin_id or self.douyin_id, latest.sec_uid or self.sec_uid)
+
+    def display_text(self) -> str:
+        fields = [("主播", self.nickname), ("主播 UID", self.uid), ("抖音号", self.douyin_id)]
+        if not self.uid and not self.douyin_id:
+            fields.append(("主页 ID", self.sec_uid))
+        return " · ".join(f"{label} {value}" for label, value in fields if value)
+
+
 @dataclass
 class RoomEnterStatusMessage:
     """
@@ -126,6 +171,8 @@ class RoomEnterStatusMessage:
     room_status: int = 0
     title:       str = ""
     id_str:      str = ""
+    web_room_id: str = ""
+    anchor:      RoomAnchor | None = None
 
 
 @dataclass

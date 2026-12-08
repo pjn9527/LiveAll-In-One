@@ -51,6 +51,7 @@ from util.models import (
 )
 from util.room_enter import (
     describe_enter_status,
+    enter_request_room,
     extract_room_status_from_page,
     is_room_enter_url,
     parse_room_enter_payload,
@@ -108,13 +109,21 @@ _HOOK_JS = r"""
                         data = { type: "chat", user, user_id, content };
                 }
                 else if (method === "WebcastGiftMessage") {
-                    const gift       = payload?.gift?.name || "";
-                    const gift_id    = payload?.gift?.id ?? 0;
-                    const repeat_end = payload?.repeat_end;
-                    const count      = payload?.combo_count ? Number(payload.combo_count) : 1;
-                    if (user && gift && String(repeat_end).trim() === "1")
-                        data = { type: "gift", user, user_id, gift, gift_id, count,
-                                 repeat_end: 1 };
+                    const detail = payload.gift || {};
+                    const gift = detail.name || "";
+                    const gift_id = String(detail.id || payload.gift_id || payload.giftId || "");
+                    const repeat_end = Number(payload.repeat_end ?? payload.repeatEnd);
+                    if (user && (gift || gift_id) && repeat_end === 1) {
+                        const repeats = Number(payload.combo_count ?? payload.comboCount)
+                                     || Number(payload.repeat_count ?? payload.repeatCount) || 1;
+                        const group = Number(payload.group_count ?? payload.groupCount) || 1;
+                        // 解码器的原型可能给缺省字段补零，只接受消息本身的单价。
+                        const priceKey = ["diamond_count", "diamondCount"].find(
+                            key => Object.prototype.hasOwnProperty.call(detail, key)
+                        );
+                        data = { type: "gift", user, user_id, gift, gift_id, count: repeats * group,
+                                 repeat_end, reported_unit_diamonds: priceKey ? detail[priceKey] : null };
+                    }
                 }
                 else if (method === "WebcastLikeMessage") {
                     const count = Number(payload?.count || 1);
@@ -183,9 +192,10 @@ def _build(raw: dict) -> LiveMessage | None:
                                content=raw.get("content", ""))
         if t == "gift":
             return GiftMessage(user=raw["user"], user_id=raw.get("user_id", ""),
-                               gift=raw["gift"], gift_id=int(raw.get("gift_id", 0)),
+                               gift=raw.get("gift", ""), gift_id=raw.get("gift_id", 0),
                                count=int(raw.get("count", 1)),
-                               repeat_end=int(raw.get("repeat_end", -1)))
+                               repeat_end=int(raw.get("repeat_end", -1)),
+                               reported_unit_diamonds=raw.get("reported_unit_diamonds"))
         if t == "like":
             return LikeMessage(user=raw["user"], user_id=raw.get("user_id", ""),
                                count=int(raw.get("count", 1)))
@@ -362,6 +372,7 @@ async def _run(
                 return
             if not is_room_enter_url(resp.url):
                 return
+            requested_room = enter_request_room(resp.url)
             body = None
             try:
                 body = await resp.text()
@@ -372,7 +383,7 @@ async def _run(
                 except Exception as e:
                     logger.debug(f"读取 enter 响应失败: {e}")
                     return
-            await _apply_enter(parse_room_enter_payload(body))
+            await _apply_enter(parse_room_enter_payload(body, live_id, requested_room))
 
         def handle_console(msg):
             text = msg.text
