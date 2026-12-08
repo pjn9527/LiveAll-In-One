@@ -1,22 +1,12 @@
-"""工具模块公共：单例守卫、礼物图标/名称缓存、应用退出。"""
+"""工具窗口的单例管理与退出清理。"""
 from __future__ import annotations
 
-import os
 from typing import Callable
-
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
 
 from util.log_util import get_tagged_logger
 
 logger = get_tagged_logger("工具", "tools.common")
 
-_GIFT_ICON_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "gift", "icon",
-)
-_GIFT_NAMES_CACHE: list[str] | None = None
-_APP_SHUTTING_DOWN = False
 _TOOLS_PAGE = None
 
 
@@ -64,24 +54,8 @@ def release_tool_singleton(
         inst._initialized = False
 
 
-def mark_app_shutting_down() -> None:
-    global _APP_SHUTTING_DOWN
-    _APP_SHUTTING_DOWN = True
-
-
-def is_app_shutting_down() -> bool:
-    return _APP_SHUTTING_DOWN
-
-
 def shutdown_all_tools() -> None:
-    """退出主程序时关闭所有工具窗及其悬浮子窗。"""
-    mark_app_shutting_down()
-    closed = _force_close_all_tool_windows()
-    if closed:
-        logger.info("已关闭 %d 个工具窗口", closed)
-
-
-def _force_close_all_tool_windows() -> int:
+    """退出主程序时关闭已打开的工具窗口。"""
     from tools import get_tools
 
     closed = 0
@@ -90,40 +64,9 @@ def _force_close_all_tool_windows() -> int:
         if inst is None:
             continue
         cleanup = getattr(inst, "_cleanup_for_release", None)
-        for attr in ("_danmu_win", "_overtime_win", "_user_time_win"):
-            sub = getattr(inst, attr, None)
-            if sub is not None:
-                sub.close()
         inst.close()
         release_tool_singleton(meta.cls, cleanup=cleanup)
         unregister_tool_from_page(meta.name)
         closed += 1
-    return closed
-
-
-def gift_names_cached() -> list[str]:
-    global _GIFT_NAMES_CACHE
-    if _GIFT_NAMES_CACHE is None:
-        from gift.gift_info import all_gifts
-        _GIFT_NAMES_CACHE = sorted(all_gifts().keys())
-    return _GIFT_NAMES_CACHE
-
-
-def load_gift_pixmap(gift_name: str, side: int) -> QPixmap | None:
-    from gift.gift_info import get_gift_id, get_icon_path
-
-    path = get_icon_path(gift_name)
-    if not path:
-        gid = get_gift_id(gift_name)
-        if gid:
-            for ext in (".webp", ".png", ".jpg"):
-                p = os.path.join(_GIFT_ICON_DIR, f"{gid}{ext}")
-                if os.path.exists(p):
-                    path = p
-                    break
-    if not path:
-        return None
-    px = QPixmap(path)
-    if px.isNull():
-        return None
-    return px.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    if closed:
+        logger.info("已关闭 %d 个工具窗口", closed)

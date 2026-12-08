@@ -13,10 +13,9 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from playwright.async_api import async_playwright
 
 from util.playwright_bootstrap import ensure_configured, launch_chromium
 from util.log_util import get_tagged_logger
@@ -32,6 +31,11 @@ logger = get_tagged_logger("登录", "listener.login")
 
 def _state_path(state_file: str | None = None) -> str:
     return state_file or str(_default_state_file())
+
+
+def logout(state_file: str | None = None) -> None:
+    """移除此助手保存的登录状态。"""
+    Path(_state_path(state_file)).unlink(missing_ok=True)
 
 
 def get_login_ui_state(state_file: str | None = None) -> tuple[str, bool]:
@@ -63,7 +67,11 @@ def _check_cookie_expiry(state_file: str) -> tuple[bool, str]:
 
     now = time.time()
 
-    for c in state.get("cookies", []):
+    if not isinstance(state, dict) or not isinstance(state.get("cookies"), list):
+        return False, "未找到登录凭证"
+    for c in state["cookies"]:
+        if not isinstance(c, dict):
+            continue
         if c.get("name") != "sessionid":
             continue
 
@@ -71,6 +79,8 @@ def _check_cookie_expiry(state_file: str) -> tuple[bool, str]:
             return False, "sessionid 值为空"
 
         expires = c.get("expires", -1)
+        if not isinstance(expires, (int, float)):
+            return False, "登录有效期格式错误"
 
         if expires == -1:
             return True, "sessionid 存在（无过期时间）"
@@ -144,6 +154,8 @@ async def _close_browser_quietly(browser) -> None:
 # 第二层：Playwright 控制系统 Chromium 浏览器登录
 # ─────────────────────────────────────────────
 async def _run_login(state_file: str) -> bool:
+    from playwright.async_api import async_playwright
+
     logger.info("启动登录流程，请在系统 Edge/Chrome 中扫码，完成后点击右下角按钮…")
 
     async with async_playwright() as p:
@@ -221,13 +233,11 @@ async def _run_login(state_file: str) -> bool:
 # ─────────────────────────────────────────────
 # 公开接口
 # ─────────────────────────────────────────────
-def do_login(state_file: str | None = None) -> bool:
+async def login_async(state_file: str | None = None) -> bool:
     """
     两层检测，按需登录。
     返回 True = 登录态有效，False = 登录失败。
     """
-    import os
-    from datetime import datetime
     from util.log_util import on_connect_success
 
     state_file = _state_path(state_file)
@@ -241,10 +251,14 @@ def do_login(state_file: str | None = None) -> bool:
             return True
         logger.warning("登录失效：%s，重新登录", reason)
 
-    ok = asyncio.run(_run_login(state_file))
+    ok = await _run_login(state_file)
     if ok:
         on_connect_success("login")
     return ok
+
+
+def do_login(state_file: str | None = None) -> bool:
+    return asyncio.run(login_async(state_file))
 
 
 # ─────────────────────────────────────────────

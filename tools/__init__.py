@@ -51,13 +51,11 @@ def get_tools() -> list[_ToolMeta]:
 # ─────────────────────────────────────────────
 # 注册所有工具（在这里 import 触发 @register_tool）
 # ─────────────────────────────────────────────
-from tools.memo_tool     import MemoTool     # noqa
-from tools.danmu_tool    import DanmuTool    # noqa
-from tools.overtime_tool import OvertimeTool # noqa
+from tools.memo_tool import MemoTool  # noqa
 
 from tools.tool_common import shutdown_all_tools  # noqa: E402
 
 __all__ = [
-    "MemoTool", "DanmuTool", "OvertimeTool",
+    "MemoTool",
     "get_tools", "register_tool", "shutdown_all_tools",
 ]

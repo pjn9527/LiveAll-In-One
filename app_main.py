@@ -8,9 +8,12 @@ from PySide6.QtCore import QObject, QThread, QTimer, QtMsgType, Signal, qInstall
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from gift.gift_info import observe_gift
 from util.overlay_capture import prepare_app_alpha_format
 from util.log_util import ensure_console_logging, ensure_startup_log, get_tagged_logger
+from util.models import GiftMessage, RoomEnterStatusMessage
 from util.paths import app_root, state_file as default_state_file
+from util.room_anchors import record_anchor
 
 APP_NAME = "LiveAIO"
 logger = get_tagged_logger("main", __name__)
@@ -58,6 +61,8 @@ def _load_app_icon() -> QIcon | None:
 class ListenerThread(QThread):
     message_received = Signal(object)
     status_changed = Signal(bool)
+    room_changed = Signal(str)
+    anchor_changed = Signal(str, object)
 
     def __init__(
         self,
@@ -76,6 +81,8 @@ class ListenerThread(QThread):
         self._debug = debug
         self._force_system = force_system
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._viewer_task: asyncio.Task | None = None
+        self.error = ""
 
     def run(self):
         self._loop = asyncio.new_event_loop()
@@ -84,10 +91,14 @@ class ListenerThread(QThread):
             ensure_console_logging()
             logger.info("Listener 线程启动，线路=%s", self._route)
             self._loop.run_until_complete(self._listen())
+        except asyncio.CancelledError:
+            pass
         except RuntimeError as e:
             if "Event loop stopped before Future completed" not in str(e):
+                self.error = str(e)
                 logger.error("Listener 线程异常: %s", e)
         except Exception as e:
+            self.error = str(e)
             logger.error("Listener 线程异常: %s", e)
         finally:
             if self._route == "3":
@@ -133,18 +144,43 @@ class ListenerThread(QThread):
                 pass
             self._loop = None
 
+    def _on_message(self, msg):
+        if isinstance(msg, GiftMessage):
+            observe_gift(msg.gift, msg.gift_id, msg.reported_unit_diamonds)
+        elif isinstance(msg, RoomEnterStatusMessage) and msg.anchor:
+            room = self._live_id
+            if self._route not in ("edge", "1", "2"):
+                room = msg.web_room_id or msg.id_str
+            if room and (not msg.web_room_id or room in (msg.web_room_id, msg.id_str)):
+                anchor = record_anchor(room, msg.anchor)
+                logger.info("直播间 %s · %s", room, anchor.display_text())
+                self.anchor_changed.emit(room, anchor)
+        self.message_received.emit(msg)
+
+    def _follow_room(self, room: str):
+        self._live_id = room
+        self.room_changed.emit(room)
+
     async def _listen(self):
+        if self.isInterruptionRequested():
+            return
+        if self._route == "edge":
+            from listener.edge_viewer import follow_rooms
+            self._viewer_task = asyncio.current_task()
+            if not self.isInterruptionRequested():
+                await follow_rooms(self._state_file, self._follow_room, self._on_message)
+            return
         if self._route == "4":
             from listener.listener4 import start_listener
             await start_listener(
-                callback=lambda msg: self.message_received.emit(msg),
+                callback=self._on_message,
                 on_status=lambda c: self.status_changed.emit(c),
             )
             return
         if self._route == "3":
             from listener.listener3 import start_listener
             await start_listener(
-                callback=lambda msg: self.message_received.emit(msg),
+                callback=self._on_message,
                 on_status=lambda c: self.status_changed.emit(c),
             )
             return
@@ -154,7 +190,7 @@ class ListenerThread(QThread):
             from listener.listener2 import _run
         await _run(
             live_id=self._live_id,
-            callback=lambda msg: self.message_received.emit(msg),
+            callback=self._on_message,
             state_file=self._state_file,
             headless=self._headless,
             debug=self._debug,
@@ -163,6 +199,11 @@ class ListenerThread(QThread):
         )
 
     def stop(self):
+        self.requestInterruption()
+        if self._route == "edge":
+            if self._viewer_task and self._loop and self._loop.is_running():
+                self._loop.call_soon_threadsafe(self._viewer_task.cancel)
+            return
         if self._route == "4":
             try:
                 from listener.listener4 import request_listener_stop
@@ -218,6 +259,9 @@ class App(QObject):
 
         from pages.main_page import MainPage
         self._win = MainPage()
+        from pages.account import account_session
+        self._account = account_session()
+        self._account.signed_out.connect(self._on_logout)
         if icon is not None:
             self._win.setWindowIcon(icon)
 
@@ -262,19 +306,47 @@ class App(QObject):
 
         import config as _cfg
         force_system = bool(_cfg.get("use_system_browser", False))
+        self._stopping = False
         self._thread = ListenerThread(live_id, route=route, force_system=force_system)
         self._thread.message_received.connect(self.message_received)
+        self._thread.anchor_changed.connect(self._on_anchor)
         self._thread.status_changed.connect(self.status_changed)
+        self._account.set_viewer_open(route == "edge")
+        if route == "edge":
+            self._thread.room_changed.connect(self._on_follow_room)
         self._thread.finished.connect(self._on_listener_finished)
         self._thread.start()
+
+    def _on_follow_room(self, room: str) -> None:
+        if self.sender() is self._thread and not self._stopping:
+            from pages.home_page import HomePage
+            home = self._win.get_page(HomePage)
+            home.follow_page.set_room(room)
+
+    def _on_anchor(self, room: str, anchor) -> None:
+        thread = self.sender()
+        if thread is self._thread and thread is not None and not self._stopping:
+            from pages.home_page import HomePage
+            self._win.get_page(HomePage).show_room_anchor(thread._route, room, anchor)
+
+    def _on_logout(self) -> None:
+        account_routes = ("edge", "1", "2")
+        if self._pending_connect and self._pending_connect[1] in account_routes:
+            self._cancel_pending()
+        if self._thread and self._thread._route in account_routes and not self._stopping:
+            self._stop_listener()
 
     def _on_listener_finished(self) -> None:
         thread = self.sender()
         if not isinstance(thread, QThread):
             return
+        if thread is not self._thread:
+            thread.deleteLater()
+            return
         pending = self._pending_connect
-        if self._thread is thread:
-            self._thread = None
+        self._thread = None
+        if thread._route == "edge":
+            self._account.set_viewer_open(False)
         self._stopping = False
         if thread.isRunning():
             thread.wait(3000)
@@ -284,7 +356,9 @@ class App(QObject):
         if home:
             home.end_listener_switch()
             if not pending:
-                home.clear_listener_state()
+                home.clear_listener_state(thread._route)
+                if thread._route == "edge" and thread.error:
+                    home.follow_page.show_error(thread.error)
         if pending:
             self._start_listener()
 
@@ -295,9 +369,16 @@ class App(QObject):
         self._stopping = True
         thread.stop()
 
+    def _cancel_pending(self) -> None:
+        if self._pending_connect:
+            _, route = self._pending_connect
+            self._pending_connect = None
+            from pages.home_page import HomePage
+            self._win.get_page(HomePage).clear_listener_state(route)
+
     def stop_listener(self, *, switching: bool = False) -> None:
         if not switching:
-            self._pending_connect = None
+            self._cancel_pending()
         if self._stopping:
             return
         logger.info("请求断开 listener%s", "（切换线路）" if switching else "")
@@ -313,9 +394,10 @@ class App(QObject):
             return
         if thread.isRunning():
             self._stopping = True
-            self._thread = None
             thread.stop()
-            thread.wait(timeout_ms)
+            if not thread.wait(timeout_ms) and thread._route == "edge":
+                # Edge 和 Playwright 清理有各自的超时；持有线程直到窗口实际关闭。
+                thread.wait()
         self._thread = None
         self._stopping = False
 

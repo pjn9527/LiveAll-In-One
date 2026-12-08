@@ -93,6 +93,8 @@ if not _descriptor._USE_C_DESCRIPTORS:
 
 import gzip
 
+from google.protobuf.unknown_fields import UnknownFieldSet
+
 from util.models import (
     ChatMessage as ModelChatMessage,
     ControlMessage as ModelControlMessage,
@@ -125,6 +127,11 @@ def _user_id(user) -> str:
     return str(getattr(user, "id", "") or getattr(user, "id_str", ""))
 
 
+def _gift_varints(message) -> dict[int, int]:
+    # 本项目的精简协议没有声明完整礼物字段。protobuf 仍保留原包里的 varint。
+    return {field.field_number: field.data for field in UnknownFieldSet(message) if field.wire_type == 0}
+
+
 def parse_item(method: str, payload: bytes) -> LiveMessage | None:
     try:
         if method == "WebcastChatMessage":
@@ -141,10 +148,12 @@ def parse_item(method: str, payload: bytes) -> LiveMessage | None:
             if pb.repeatEnd != 1:
                 return None
             user = _user_name(pb.user)
-            gift_name = pb.gift.name if pb.gift else ""
-            gift_id = int(pb.gift.id) if pb.gift else 0
-            count = int(pb.comboCount) if pb.comboCount else 1
-            if user and gift_name:
+            fields = _gift_varints(pb)
+            gift_name = pb.gift.name
+            gift_id = pb.gift.id or fields.get(2) or pb.giftId
+            # 4 = groupCount（每组个数），5 = repeatCount（连击次数）。
+            count = (pb.comboCount or fields.get(5) or 1) * (fields.get(4) or 1)
+            if user and (gift_name or gift_id):
                 return ModelGiftMessage(
                     user=user,
                     user_id=_user_id(pb.user),
@@ -152,6 +161,7 @@ def parse_item(method: str, payload: bytes) -> LiveMessage | None:
                     gift_id=gift_id,
                     count=count,
                     repeat_end=1,
+                    reported_unit_diamonds=_gift_varints(pb.gift).get(12),  # diamondCount
                 )
 
         elif method == "WebcastLikeMessage":

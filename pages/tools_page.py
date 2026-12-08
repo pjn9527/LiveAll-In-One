@@ -149,14 +149,9 @@ class ToolsPage(BasePage):
         for win in self._open_wins.values():
             _dispatch(win)
 
-        from tools.memo_tool import MemoTool
-        from tools.danmu_tool import DanmuTool
-        from tools.overtime_tool import OvertimeTool
-
-        for tool_cls in (MemoTool, DanmuTool, OvertimeTool):
-            inst = getattr(tool_cls, "_instance", None)
-            if inst is not None:
-                _dispatch(inst)
+        from tools import get_tools
+        for meta in get_tools():
+            _dispatch(getattr(meta.cls, "_instance", None))
 
 
 class ToolsSettings(BaseSetting):

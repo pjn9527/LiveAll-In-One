@@ -23,7 +23,7 @@ def route3_enabled() -> bool:
 
 def picker_routes() -> tuple[str, ...]:
     """主页线路选择卡片上显示的线路。"""
-    routes: list[str] = ["1", "2"]
+    routes: list[str] = ["edge", "1", "2"]
     if route3_enabled():
         routes.append("3")
     routes.append("4")

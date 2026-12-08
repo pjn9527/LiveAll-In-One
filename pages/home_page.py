@@ -13,6 +13,7 @@ import config as _cfg
 from util.features import picker_routes, route3_enabled
 from util.log_util import get_tagged_logger
 from pages import BasePage, register
+from pages.account import AccountControls
 
 logger = get_tagged_logger("首页", __name__)
 
@@ -70,6 +71,15 @@ def _apply_listener_preempt(page, by_route: str, home) -> None:
     page._was_connecting = False
     page.set_conn_state(_Btn.IDLE)
     page._conn_label.setVisible(False)
+
+
+def _anchor_label() -> QLabel:
+    label = QLabel()
+    label.setTextFormat(Qt.PlainText)
+    label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    label.setWordWrap(True)
+    label.hide()
+    return label
 
 
 def _step_card(num: int, title: str) -> tuple[QFrame, QVBoxLayout]:
@@ -139,6 +149,11 @@ def _refresh_companion_path_btn(btn: QPushButton, in_registry: bool) -> None:
 
 
 _ROUTE_META = {
+    "edge": {
+        "title": "跟随 Edge 看播",
+        "badge": "自动识别",
+        "desc": "在助手打开的 Edge 里看直播，进房或换房时自动跟随当前标签页。",
+    },
     "1": {
         "title": "线路一",
         "badge": "JS Hook",
@@ -197,20 +212,6 @@ class ConnPageMixin:
         self._home._connected_route = None
         if self._home._disconnect_cb:
             self._home._disconnect_cb(switching=self._home.is_switching_listener())
-
-
-class _LoginThread(QThread):
-    """在后台跑 Playwright 登录，避免阻塞 Qt 主线程。"""
-    finished = Signal(bool, str)
-
-    def run(self):
-        try:
-            from listener.login import do_login
-            ok = do_login()
-            self.finished.emit(ok, "" if ok else "登录未完成或已取消")
-        except Exception as e:
-            logger.error("登录线程异常: %s", e)
-            self.finished.emit(False, str(e))
 
 
 class _RouteEnvCheckThread(QThread):
@@ -305,7 +306,7 @@ class _RoutePickerPage(QWidget):
         return card
 
     def refresh_theme(self):
-        last = _cfg.get("route", "1")
+        last = _cfg.get("route", "edge")
         C = _theme.get()
         label_style = (
             f"font-size: 16px; font-weight: 700;"
@@ -342,6 +343,90 @@ class _RoutePickerPage(QWidget):
 # ─────────────────────────────────────────────
 # 子页面：线路一 / 二（网页登录流程）
 # ─────────────────────────────────────────────
+class _EdgeFollowPage(QWidget, ConnPageMixin):
+    def __init__(self, home):
+        super().__init__()
+        self._home = home
+        self.room = ""
+        self._btn_state = _Btn.IDLE
+        self._was_connecting = False
+        self._preempted = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 24, 32, 32)
+        layout.setSpacing(16)
+        title = QLabel("跟随 Edge 看播")
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+
+        self._account = AccountControls()
+        card, inner = _step_card(1, "助手账号")
+        inner.addWidget(self._account)
+        layout.addWidget(card)
+        card, inner = _step_card(2, "当前直播间")
+        self._conn_label = QLabel()
+        self._conn_label.setWordWrap(True)
+        inner.addWidget(self._conn_label)
+        self.anchor_label = _anchor_label()
+        inner.addWidget(self.anchor_label)
+        self._conn_btn = QPushButton()
+        self._conn_btn.setFixedHeight(42)
+        self._conn_btn.setCursor(Qt.PointingHandCursor)
+        self._conn_btn.clicked.connect(self._toggle)
+        inner.addWidget(self._conn_btn)
+        layout.addWidget(card)
+        self._back_btn = QPushButton("← 返回选择线路")
+        self._back_btn.setCursor(Qt.PointingHandCursor)
+        self._back_btn.clicked.connect(home.show_picker)
+        layout.addWidget(self._back_btn, alignment=Qt.AlignLeft)
+        layout.addStretch()
+        self.set_conn_state(_Btn.IDLE)
+
+    def _toggle(self):
+        if self._btn_state in (_Btn.CONNECTING, _Btn.CONNECTED):
+            self._conn_btn.setEnabled(False)
+            self._conn_label.setText("正在关闭看播窗口…")
+            if self._home._disconnect_cb:
+                self._home._disconnect_cb()
+        elif self._account.session.worker is not None:
+            self._home.toast.show_msg("请先完成正在进行的登录")
+        elif self._home._connect_cb:
+            self.set_conn_state(_Btn.CONNECTING)
+            self._home._connect_cb("", "edge")
+        else:
+            self._home.toast.show_msg("请通过 main.py 启动助手后使用看播窗口", error=True)
+
+    def set_conn_state(self, state):
+        if state in (_Btn.IDLE, _Btn.ERROR):
+            self.room = ""
+            self.anchor_label.hide()
+        self._btn_state = state
+        self._conn_btn.setEnabled(True)
+        self._conn_label.show()
+        if state == _Btn.IDLE:
+            self._conn_label.setText("打开看播窗口后，在 Edge 中选择一个直播间。")
+        elif state == _Btn.CONNECTING:
+            self._conn_label.setText("正在打开 Edge…")
+        self.refresh_theme()
+
+    def set_room(self, room):
+        if self.room != room:
+            self.anchor_label.hide()
+        self.room = room
+        self.set_conn_state(_Btn.CONNECTED if room else _Btn.CONNECTING)
+        self._conn_label.setText(f"已识别直播间 {room}" if room else "等待在 Edge 中进入直播间…")
+
+    def show_error(self, message):
+        self.set_conn_state(_Btn.ERROR)
+        self._conn_label.setText(message.splitlines()[0] if message else "打开看播窗口失败")
+
+    def refresh_theme(self):
+        running = self._btn_state in (_Btn.CONNECTING, _Btn.CONNECTED)
+        self._conn_btn.setText("停止跟随并关闭窗口" if running else "打开 Edge 看播")
+        self._conn_btn.setStyleSheet(_theme.qss_danger(h=42) if running else _theme.qss_outlined(h=42))
+        self._back_btn.setStyleSheet(_theme.qss_back())
+        self._account.refresh()
+
+
 class _WebRoutePage(QWidget, ConnPageMixin):
     def __init__(self, route: str, home: "HomePage"):
         super().__init__()
@@ -350,7 +435,6 @@ class _WebRoutePage(QWidget, ConnPageMixin):
         self._btn_state = _Btn.IDLE
         self._was_connecting = False
         self._preempted = False
-        self._login_thread: _LoginThread | None = None
         meta = _ROUTE_META[route]
         self._title_text = meta["title"]
         self._subtitle = meta["desc"]
@@ -391,27 +475,15 @@ class _WebRoutePage(QWidget, ConnPageMixin):
             f" color: {_theme.get()['text_muted']};"
         )
         c1.addWidget(desc)
-        self._login_status = QLabel("进入线路后检测登录状态")
-        self._login_status.setStyleSheet(
-            f"background: transparent; font-size: 13px;"
-            f" color: {_theme.get()['text_muted']};"
-        )
-        self._login_btn = QPushButton("登录")
-        self._login_btn.setFixedHeight(34)
-        self._login_btn.setCursor(Qt.PointingHandCursor)
-        self._login_btn.clicked.connect(self._do_login)
-        row1 = QHBoxLayout()
-        row1.addWidget(self._login_status)
-        row1.addStretch()
-        row1.addWidget(self._login_btn)
-        c1.addLayout(row1)
+        self._account = AccountControls()
+        c1.addWidget(self._account)
         lay.addWidget(card1)
 
         # Step 2：直播间 ID
         card2, c2 = _step_card(2, "直播间 ID")
         self._room_input = QLineEdit()
         self._room_input.setPlaceholderText(
-            "请输入直播间 ID（抖音号，可在抖音「我」界面查看）"
+            "填写目标直播间 ID，例如 live.douyin.com/123 中的 123"
         )
         self._room_input.setFixedHeight(36)
         self._room_input.setText(_cfg.get("live_id", ""))
@@ -437,6 +509,8 @@ class _WebRoutePage(QWidget, ConnPageMixin):
         self._conn_label.setVisible(False)
         c3.addWidget(self._conn_btn)
         c3.addWidget(self._conn_label)
+        self.anchor_label = _anchor_label()
+        c3.addWidget(self.anchor_label)
         lay.addWidget(card3)
         lay.addSpacing(8)
         lay.addWidget(self._back_btn, alignment=Qt.AlignLeft)
@@ -447,38 +521,6 @@ class _WebRoutePage(QWidget, ConnPageMixin):
         root.addWidget(_scroll_page(inner))
 
         self.refresh_theme()
-
-    def refresh_login(self):
-        from listener.login import get_login_ui_state
-        text, btn_enabled = get_login_ui_state()
-        self._login_status.setText(text)
-        self._set_login_btn(enabled=btn_enabled)
-
-    def _set_login_btn(self, enabled: bool):
-        C = _theme.get()
-        self._login_btn.setEnabled(enabled)
-        self._login_btn.setStyleSheet(
-            _theme.qss_outlined(C, h=34) if enabled else _theme.qss_disabled(C, h=34)
-        )
-
-    def _do_login(self):
-        if self._login_thread and self._login_thread.isRunning():
-            return
-        self._login_btn.setText("登录中...")
-        self._login_btn.setEnabled(False)
-        self._login_thread = _LoginThread(self)
-        self._login_thread.finished.connect(self._on_login_done)
-        self._login_thread.start()
-
-    def _on_login_done(self, ok: bool, err: str):
-        self._login_btn.setText("登录")
-        if ok:
-            self.refresh_login()
-            self._home.toast.show_msg("登录成功")
-        else:
-            self._login_status.setText(f"登录失败: {err}" if err else "登录已取消")
-            self._set_login_btn(enabled=True)
-            self._home.toast.show_msg(err or "登录已取消", error=True)
 
     def _save_id(self):
         text = self._room_input.text().strip()
@@ -510,6 +552,8 @@ class _WebRoutePage(QWidget, ConnPageMixin):
             self._home.toast.show_msg("已断开连接")
 
     def set_conn_state(self, state: str):
+        if state in (_Btn.IDLE, _Btn.ERROR) or (state == _Btn.CONNECTING and self._btn_state != state):
+            self.anchor_label.hide()
         self._btn_state = state
         C = _theme.get()
         if state == _Btn.IDLE:
@@ -550,7 +594,7 @@ class _WebRoutePage(QWidget, ConnPageMixin):
             QLineEdit:focus {{ border-color: {C["active_line"]}; }}
         """)
         self._save_btn.setStyleSheet(_theme.qss_outlined(C, h=36))
-        self._set_login_btn(enabled=self._login_btn.isEnabled())
+        self._account.refresh()
         self.set_conn_state(self._btn_state)
 
 
@@ -1189,6 +1233,16 @@ class HomePage(BasePage):
         self._connect_cb    = on_connect
         self._disconnect_cb = on_disconnect
 
+    def show_room_anchor(self, route, room, anchor):
+        page = self._web_pages.get(route)
+        if page is None or page._btn_state not in (_Btn.CONNECTING, _Btn.CONNECTED):
+            return
+        if route == "edge" and room != self.follow_page.room:
+            return
+        text = anchor.display_text()
+        page.anchor_label.setText(text if route == "edge" else f"直播间 {room}\n{text}")
+        page.anchor_label.show()
+
     def get_active_listener_route(self) -> str | None:
         """当前正在连接或已连接的线路（四线路互斥）。"""
         for r, page in self._web_pages.items():
@@ -1330,9 +1384,7 @@ class HomePage(BasePage):
             return
         _cfg.set("route", route)
         self._stack.setCurrentIndex(self._idx_route[route])
-        if route in self._web_pages:
-            self._web_pages[route].refresh_login()
-        elif route == "3" and self._route3_page:
+        if route == "3" and self._route3_page:
             self._route3_page.refresh_status()
             self._start_env_check("3")
         elif route == "4" and self._route4_page:
@@ -1379,7 +1431,9 @@ class HomePage(BasePage):
         self._picker = _RoutePickerPage(self._on_route_picked)
         self._stack.addWidget(self._picker)  # 0
 
-        self._web_pages: dict[str, _WebRoutePage] = {}
+        self.follow_page = _EdgeFollowPage(self)
+        self._web_pages = {"edge": self.follow_page}
+        self._idx_route["edge"] = self._stack.addWidget(self.follow_page)
         for route in ("1", "2"):
             page = _WebRoutePage(route, self)
             self._web_pages[route] = page

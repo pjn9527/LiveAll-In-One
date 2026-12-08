@@ -8,13 +8,11 @@ from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QStackedWidget,
     QLabel, QPushButton, QFrame, QSizePolicy, QScrollArea,
 )
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt
 
 from pages import BasePage, BaseSetting
+from pages.account import AccountControls
 from util.widgets import ThemedComboBox, ThemedToggle
-from util.log_util import get_tagged_logger
-
-logger = get_tagged_logger("设置", __name__)
 
 
 def _C() -> dict:
@@ -143,19 +141,6 @@ class SystemSettings(BaseSetting):
 # ─────────────────────────────────────────────
 # 内置面板：账号
 # ─────────────────────────────────────────────
-class _AccountLoginThread(QThread):
-    finished = Signal(bool, str)
-
-    def run(self):
-        try:
-            from listener.login import do_login
-            ok = do_login()
-            self.finished.emit(ok, "" if ok else "登录未完成或已取消")
-        except Exception as e:
-            logger.error("登录线程异常: %s", e)
-            self.finished.emit(False, str(e))
-
-
 class AccountSettings(BaseSetting):
     name  = "账号"
     order = 1
@@ -171,58 +156,9 @@ class AccountSettings(BaseSetting):
         lay.addWidget(t)
 
         card, inner = self.build_section("登录状态")
-        self._status = QLabel("检测中...")
-        self._status.setObjectName("PageSubtitle")
-        inner.addWidget(self._status)
-
-        self._btn = QPushButton("重新登录")
-        self._btn.setFixedHeight(34)
-        self._btn.setCursor(Qt.PointingHandCursor)
-        self._btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {_C()["active_line"]}; color: #fff;
-                border: none; border-radius: 6px;
-                font-size: 13px; padding: 0 16px;
-            }}
-            QPushButton:hover {{ background: #7B9FFF; }}
-        """)
-        self._btn.clicked.connect(self._do_login)
-        inner.addWidget(self._btn)
+        inner.addWidget(AccountControls())
         lay.addWidget(card)
         lay.addStretch()
-        self._login_thread: _AccountLoginThread | None = None
-
-        self._refresh()
-
-    def _refresh(self):
-        from listener.login import get_login_ui_state
-        text, _ = get_login_ui_state()
-        self._status.setText(text)
-
-    def _reset_login_btn(self) -> None:
-        self._btn.setText("重新登录")
-        self._btn.setEnabled(True)
-
-    def _do_login(self):
-        if self._login_thread and self._login_thread.isRunning():
-            return
-        self._btn.setText("登录中...")
-        self._btn.setEnabled(False)
-        try:
-            self._login_thread = _AccountLoginThread(self)
-            self._login_thread.finished.connect(self._on_login_done)
-            self._login_thread.start()
-        except Exception as e:
-            logger.error("登录线程启动失败: %s", e)
-            self._reset_login_btn()
-            self._status.setText(f"登录失败: {e}")
-
-    def _on_login_done(self, ok: bool, err: str):
-        self._reset_login_btn()
-        if ok:
-            self._refresh()
-        else:
-            self._status.setText(f"登录失败: {err}" if err else "登录未完成或已取消")
 
 
 # ─────────────────────────────────────────────
