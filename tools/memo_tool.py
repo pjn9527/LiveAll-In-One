@@ -18,7 +18,8 @@ import util.theme as _theme
 import config as _cfg
 from gift.gift_info import get_gift_id
 from util.widgets import ThemedToggle
-from util.models import GiftMessage, FollowMessage, LikeMessage, FansclubMessage
+from util.models import GiftMessage, FollowMessage, LikeMessage, FansclubMessage, StarGuardMessage
+from util.viewer_identity import masked, valid_id
 
 
 # ─────────────────────────────────────────────
@@ -29,6 +30,7 @@ _K = {
     "gift_stack":    "memo.gift.stack",
     "gift_min_dia":  "memo.gift.min_diamonds",
     "follow_on":     "memo.follow.enabled",
+    "guard_on":      "memo.guard.enabled",
     "like_on":       "memo.like.enabled",
     "like_stack":    "memo.like.stack",
 }
@@ -61,8 +63,12 @@ def _qss():
                  border: 1px solid {C["border"]}; border-radius: 6px;
                  padding: 0 10px; font-size: 13px; }}
     QLineEdit:focus {{ border-color: {C["active_line"]}; }}
-    QScrollBar:vertical {{ background:transparent; width:4px; }}
-    QScrollBar::handle:vertical {{ background:{C["border"]}; border-radius:2px; }}
+    #FollowLatest {{ color: {C["active_line"]}; border: 1px solid {C["active_line"]};
+                     border-radius: 6px; padding: 0 10px; font-size: 12px; }}
+    #FollowLatest:hover {{ background: {C["hover"]}; }}
+    #FollowLatest:disabled {{ border: none; padding: 0; background: transparent; }}
+    QScrollBar:vertical {{ background:transparent; width:7px; }}
+    QScrollBar::handle:vertical {{ background:{C["border"]}; border-radius:3px; min-height:26px; }}
     QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{ height:0; }}
     """
 
@@ -165,8 +171,9 @@ class _SettingsTab(QWidget):
         ))
 
         # ── 关注 ──
-        lay.addWidget(self._section("关注", [
-            ("启用", ThemedToggle(_K["follow_on"])),
+        lay.addWidget(self._section("关注与守护", [
+            ("关注、加入粉丝团", ThemedToggle(_K["follow_on"])),
+            ("星守护开通与续费", ThemedToggle(_K["guard_on"], True)),
         ]))
 
         # ── 点赞 ──
@@ -285,6 +292,9 @@ class _MainTab(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._following = True
+        # 上翻时原地刷新数字，恢复跟随后再按最后更新时间调整行序。
+        self._pending: dict[_MemoItem, None] = {}
         self._build()
 
     def _build(self):
@@ -294,6 +304,13 @@ class _MainTab(QWidget):
 
         # 顶部操作栏
         top = QHBoxLayout()
+        self._latest = QPushButton()
+        self._latest.setObjectName("FollowLatest")
+        self._latest.setFixedHeight(30)
+        self._latest.setCursor(Qt.PointingHandCursor)
+        self._latest.clicked.connect(self._resume)
+        self._update_status()
+        top.addWidget(self._latest)
         clear_btn = QPushButton("清空全部")
         clear_btn.setFixedHeight(30)
         clear_btn.setCursor(Qt.PointingHandCursor)
@@ -324,15 +341,70 @@ class _MainTab(QWidget):
 
         self._scroll.setWidget(self._container)
         lay.addWidget(self._scroll)
+        bar = self._scroll.verticalScrollBar()
+        # 换行、窗口缩放和新增行都可能在下一轮布局后才改变实际滚动范围。
+        bar.rangeChanged.connect(self._on_range_changed)
+        bar.valueChanged.connect(self._on_scroll)
+
+    def _on_range_changed(self, minimum, maximum):
+        if self._following:
+            self._scroll.verticalScrollBar().setValue(maximum)
+
+    def _on_scroll(self, value):
+        at_bottom = value == self._scroll.verticalScrollBar().maximum()
+        if at_bottom and not self._following:
+            self._resume()
+        elif not at_bottom and self._following:
+            self._following = False
+            self._update_status()
+
+    def _update_status(self):
+        self._latest.setEnabled(not self._following)
+        if self._following:
+            self._latest.setText("●  跟随最新")
+            self._latest.setToolTip("向上滚动可查看历史，消息仍会刷新")
+        else:
+            suffix = f" · {len(self._pending)} 项更新" if self._pending else ""
+            self._latest.setText("↓  回到最新" + suffix)
+            self._latest.setToolTip("回到底部并恢复自动跟随")
+
+    def _resume(self):
+        self._following = True
+        # 从末尾开始定位，已按顺序追加的新行无需再次移出和插入。
+        for offset, item in enumerate(reversed(self._pending)):
+            self._move_to_end(item, offset)
+        self._pending.clear()
+        self._update_status()
+        bar = self._scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _move_to_end(self, item, offset=0):
+        index = self._list_lay.count() - 2 - offset  # 跳过末尾 stretch
+        if self._list_lay.itemAt(index).widget() is not item:
+            self._list_lay.removeWidget(item)
+            self._list_lay.insertWidget(index, item)
+
+    def _on_dismiss(self, item):
+        if item in self._pending:
+            del self._pending[item]
+            self._update_status()
 
     def add_item(self, item: _MemoItem):
-        """将条目插入到列表顶部（stretch 之前）。"""
-        count = self._list_lay.count()
-        self._list_lay.insertWidget(count - 1, item)
-        # 滚动到顶部
-        self._scroll.verticalScrollBar().setValue(0)
+        """新记录追加到底部，叠加记录复用原行。"""
+        if item.parent() is None:
+            item.dismissed.connect(self._on_dismiss)
+            self._list_lay.insertWidget(self._list_lay.count() - 1, item)
+        elif self._following:
+            self._move_to_end(item)
+        if not self._following:
+            self._pending.pop(item, None)
+            self._pending[item] = None
+            self._update_status()
 
     def clear_all(self):
+        self._pending.clear()
+        self._following = True
+        self._update_status()
         while self._list_lay.count() > 1:   # 保留最后的 stretch
             item = self._list_lay.takeAt(0)
             if w := item.widget():
@@ -349,7 +421,7 @@ from tools import register_tool
 from tools.tool_common import ToolSingleton
 
 
-@register_tool(name="备忘录", desc="查看礼物数量和钻石价值，记录关注与点赞",
+@register_tool(name="备忘录", desc="查看礼物数量和钻石价值，记录星守护、关注与点赞",
                icon="📋", order=0)
 class MemoTool(ToolSingleton, QMainWindow):
     """
@@ -367,6 +439,8 @@ class MemoTool(ToolSingleton, QMainWindow):
 
         # key → _MemoItem，用于叠加查找
         self._item_map: dict[tuple, _MemoItem] = {}
+        self._guard_ids = {}
+        self._room = ""
 
         self._build()
         self.setStyleSheet(_qss())
@@ -423,6 +497,19 @@ class MemoTool(ToolSingleton, QMainWindow):
             btn.style().polish(btn)
 
     # ── 消息处理 ──────────────────────────────
+    def set_room(self, room):
+        if self._room != room:
+            self._room = room
+            self._item_map.clear()
+            self._guard_ids.clear()
+
+    @staticmethod
+    def _identity(msg):
+        if uid := valid_id(msg.user_id):
+            return ("id", uid)
+        # 兼容只有普通昵称的旧消息，星号等匿名占位符绝不作为叠加键。
+        return None if masked(msg.user) else ("name", msg.user)
+
     def process_message(self, msg):
         if isinstance(msg, GiftMessage):
             self._handle_gift(msg)
@@ -432,6 +519,14 @@ class MemoTool(ToolSingleton, QMainWindow):
             self._handle_like(msg)
         elif isinstance(msg, FansclubMessage):
             self._handle_fansclub(msg)
+        elif isinstance(msg, StarGuardMessage) and _cfg.get(_K["guard_on"], True):
+            if msg.msg_id and msg.msg_id != "0":
+                if msg.msg_id in self._guard_ids:
+                    return
+                self._guard_ids[msg.msg_id] = None
+                if len(self._guard_ids) > 512:
+                    del self._guard_ids[next(iter(self._guard_ids))]
+            self._main_tab.add_item(_MemoItem(f"[{msg.user}] {msg.action}"))
 
     def _handle_gift(self, msg: GiftMessage):
         if not _cfg.get(_K["gift_on"], True) or msg.count <= 0:
@@ -443,8 +538,9 @@ class MemoTool(ToolSingleton, QMainWindow):
             return
 
         gift_key = msg.gift_id or get_gift_id(msg.gift) or msg.gift
-        key = ("gift", msg.user_id or msg.user, gift_key, price)
-        item = self._counted_item(key, msg.count, _cfg.get(_K["gift_stack"], True))
+        identity = self._identity(msg)
+        key = ("gift", identity, gift_key, price)
+        item = self._counted_item(key, msg.count, identity is not None and _cfg.get(_K["gift_stack"], True))
         value = "价值未知"
         if price is not None:
             item.used_catalog_price |= msg.reported_unit_diamonds is None
@@ -468,15 +564,15 @@ class MemoTool(ToolSingleton, QMainWindow):
     def _handle_like(self, msg):
         if not _cfg.get(_K["like_on"], True):
             return
-        key = ("like", msg.user_id or msg.user)
-        item = self._counted_item(key, msg.count, _cfg.get(_K["like_stack"], True))
+        identity = self._identity(msg)
+        key = ("like", identity)
+        item = self._counted_item(key, msg.count, identity is not None and _cfg.get(_K["like_stack"], True))
         item.label.setText(f"[{msg.user}] 点了 {item.count} 个赞")
 
     def _counted_item(self, key: tuple, count: int, stack: bool) -> _MemoItem:
         item = self._item_map.get(key) if stack else None
         if item is None:
             item = _MemoItem()
-            self._main_tab.add_item(item)
             if stack:
                 item.stack_key = key
                 item.dismissed.connect(self._forget_item)
@@ -484,6 +580,7 @@ class MemoTool(ToolSingleton, QMainWindow):
             else:
                 self._item_map.pop(key, None)
         item.count += count
+        self._main_tab.add_item(item)
         return item
 
     def _forget_item(self, item: _MemoItem):

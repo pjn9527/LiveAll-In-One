@@ -28,6 +28,7 @@ class ChatMessage:
     user:    str = ""
     user_id: str = ""
     content: str = ""
+    msg_id: str = field(default="", repr=False, compare=False)
 
 
 @dataclass
@@ -40,6 +41,7 @@ class GiftMessage:
     count:      int = 1
     repeat_end: int = -1   # 1=连击结束  0=中间帧  -1=未知
     reported_unit_diamonds: int | None = None
+    msg_id: str = field(default="", repr=False, compare=False)
 
     def __post_init__(self):
         self.gift_id = parse_gift_id(self.gift_id)
@@ -58,6 +60,13 @@ class GiftMessage:
         if self.gift_id:
             return get_gift_name(self.gift_id) or f"礼物 #{self.gift_id}"
         return "未知礼物"
+
+
+@dataclass
+class GiftProgressMessage:
+    """连击过程只用于预估排队位置，不能作为已结算礼物计价。"""
+    gift: GiftMessage
+    type: Literal["gift_progress"] = field(default="gift_progress", init=False)
 
 
 @dataclass
@@ -99,6 +108,16 @@ class FansclubMessage:
     user:    str = ""
     user_id: str = ""
     content: str = ""
+
+
+@dataclass
+class StarGuardMessage:
+    """直播间的开通或续费公告。与送礼结算分开处理。"""
+    type: Literal["star_guard"] = field(default="star_guard", init=False)
+    user: str = ""
+    user_id: str = field(default="", repr=False)
+    action: str = "成为星守护"
+    msg_id: str = field(default="", repr=False, compare=False)
 
 
 @dataclass
@@ -234,11 +253,13 @@ class RoomMessage:
 LiveMessage = (
     ChatMessage
     | GiftMessage
+    | GiftProgressMessage
     | LikeMessage
     | EnterMessage
     | FollowMessage
     | OnlineMessage
     | FansclubMessage
+    | StarGuardMessage
     | EmojiChatMessage
     | RoomStatsMessage
     | RoomRankMessage

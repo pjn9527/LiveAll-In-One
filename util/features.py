@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 
 import config as _cfg
+from util.paths import viewer_only
 
 
 def _mitmproxy_available() -> bool:
@@ -15,6 +16,8 @@ def _mitmproxy_available() -> bool:
 
 def route3_enabled() -> bool:
     """线路三是否可用（--rm3 打包会在 config 写入 route3_enabled=false）。"""
+    if viewer_only():
+        return False
     flag = _cfg.get("route3_enabled")
     if flag is not None:
         return bool(flag)
@@ -24,6 +27,8 @@ def route3_enabled() -> bool:
 def picker_routes() -> tuple[str, ...]:
     """主页线路选择卡片上显示的线路。"""
     routes: list[str] = ["edge", "1", "2"]
+    if viewer_only():
+        return tuple(routes)
     if route3_enabled():
         routes.append("3")
     routes.append("4")

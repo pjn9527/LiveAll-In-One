@@ -1447,9 +1447,10 @@ class HomePage(BasePage):
         else:
             self._route3_page = None
 
-        self._route4_page = _Route4Page(self)
-        self._stack.addWidget(self._route4_page)
-        self._idx_route["4"] = self._stack.count() - 1
+        if "4" in picker_routes():
+            self._route4_page = _Route4Page(self)
+            self._stack.addWidget(self._route4_page)
+            self._idx_route["4"] = self._stack.count() - 1
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)

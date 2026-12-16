@@ -16,7 +16,7 @@ from listener import LiveProtobuf as pb
 from listener.listener1 import _build, _HOOK_JS
 from pages.tools_page import ToolsPage
 from tools import get_tools, shutdown_all_tools
-from util.models import ChatMessage, GiftMessage, LikeMessage
+from util.models import ChatMessage, FansclubMessage, FollowMessage, GiftMessage, LikeMessage, StarGuardMessage
 
 
 class CatalogTestCase(unittest.TestCase):
@@ -117,6 +117,51 @@ class CatalogUpdateTests(CatalogTestCase):
 
 
 class GiftValueTests(CatalogTestCase):
+    def test_room_announcements_decode_common_text_and_exclude_rank_and_chat(self):
+        def nested(field, payload):
+            self.assertLess(len(payload), 128)
+            return bytes([field * 8 + 2, len(payload)]) + payload
+        user = pb.User(id=223, nickname="s***").SerializeToString()
+        common = nested(7, "恭喜 s*** 成为星守护".encode()) + nested(15, user)
+        room = pb.RoomMessage(roomData=common)
+        resp = pb.LiveResponse()
+        resp.messagesList.add(method="WebcastRoomMessage", msgId=321, payload=room.SerializeToString())
+        rank = pb.RoomMessage(text="恭喜 s*** 成为No.2本场1000贡献用户")
+        resp.messagesList.add(method="WebcastRoomMessage", msgId=322, payload=rank.SerializeToString())
+        chat = pb.ChatMessage(content="恭喜 s*** 成为星守护")
+        chat.user.nickname = "普通观众"
+        resp.messagesList.add(method="WebcastChatMessage", msgId=323, payload=chat.SerializeToString())
+        frame = pb.PushFrame(payload=gzip.compress(resp.SerializeToString()))
+        _, messages = pb.try_parse_viewer_frame(frame.SerializeToString())
+        self.assertEqual(len(messages), 2)
+        self.assertIsInstance(messages[0], StarGuardMessage)
+        self.assertEqual((messages[0].user, messages[0].user_id, messages[0].msg_id), ("s***","223","321"))
+        self.assertIsInstance(messages[1], ChatMessage)
+        piece = nested(4, nested(1, user))
+        rich = nested(2, "恭喜{0:user}续费了星守护".encode()) + nested(4, piece)
+        msg = pb.RoomMessage(roomData=nested(8, rich))
+        renewed = pb.parse_item("WebcastRoomMessage", msg.SerializeToString())
+        self.assertEqual((renewed.user, renewed.action), ("s***", "续费星守护"))
+
+    def test_viewer_id_priority_fallback_and_anonymous_name(self):
+        msg = pb.LikeMessage(count=1)
+        msg.user.is_anonymous = True
+        msg.user.nickname = "不会显示这个名字"
+        msg.user.desensitized_nickname = "小***"
+        msg.user.id_str = "9007199254740993"
+        msg.user.webcast_uid = "test_fallback_0001"
+        get = lambda: pb.parse_item("WebcastLikeMessage", msg.SerializeToString())
+        self.assertEqual((get().user, get().user_id), ("小***", "9007199254740993"))
+        msg.user.id_str = "0"
+        one = get()
+        self.assertTrue(one.user_id)
+        self.assertNotIn("test_fallback", one.user_id)
+        self.assertEqual(one.user_id, get().user_id)
+        msg.user.webcast_uid = "test_fallback_0002"
+        self.assertNotEqual(one.user_id, get().user_id)
+        msg.user.webcast_uid = "***"
+        self.assertFalse(get().user_id)
+
     def test_received_price_catalog_and_unknown(self):
         for gift, gift_id, price, expected in [
             ("玫瑰", 2001, "7", 7),
@@ -190,6 +235,87 @@ class MemoTests(CatalogTestCase):
             user="观众{A}", gift=gift, gift_id=gift_id, count=count, reported_unit_diamonds=price
         ))
 
+    def settle(self):
+        # 新控件显示、文本换行和滚动区域布局可能分几轮完成。
+        for _ in range(4):
+            self.app.processEvents()
+
+    def fill_memo(self):
+        self.send(1)
+        for i in range(24):
+            self.page.on_message(FollowMessage(user=f"观众{i}"))
+        self.settle()
+        bar = self.memo._main_tab._scroll.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        self.assertEqual(bar.value(), bar.maximum())
+        return bar
+
+    def test_latest_follows_new_rows_and_stacked_totals(self):
+        bar = self.fill_memo()
+        first = self.rows()[0]
+        self.page.on_message(LikeMessage(user="观众", count=1))
+        like = self.rows()[-1]
+        self.page.on_message(FansclubMessage(user="团员"))
+        self.send(1, 3)
+        self.page.on_message(LikeMessage(user="观众", count=2))
+        self.settle()
+        self.assertEqual(self.rows()[-2:], [first, like])
+        self.assertEqual([first.count, like.count], [4, 3])
+        self.assertEqual(len(self.rows()), 27)
+        self.assertEqual(bar.value(), bar.maximum())
+        self.memo._switch(1)
+        self.memo._add_item("手动记录" * 25)
+        self.memo.resize(380, 560)
+        self.settle()
+        self.assertEqual(self.rows()[-1].label.text(), "手动记录" * 25)
+        self.assertEqual(bar.value(), bar.maximum())
+
+    def test_reading_history_updates_in_place_and_resumes_in_activity_order(self):
+        bar = self.fill_memo()
+        tab = self.memo._main_tab
+        first = self.rows()[0]
+        bar.setValue(42)
+        self.send(1)
+        self.page.on_message(LikeMessage(user="新观众"))
+        like = self.rows()[-1]
+        self.send(1, 2)
+        self.settle()
+        self.assertEqual(bar.value(), 42)
+        self.assertIs(self.rows()[0], first)
+        self.assertEqual(first.count, 4)
+        self.assertIn("2 项更新", tab._latest.text())
+        tab._latest.click()
+        self.settle()
+        self.assertEqual(self.rows()[-2:], [like, first])
+        self.assertEqual(bar.value(), bar.maximum())
+        bar.setValue(0)
+        self.page.on_message(LikeMessage(user="新观众"))
+        bar.setValue(bar.maximum())
+        self.assertIs(self.rows()[-1], like)
+        self.page.on_message(FollowMessage(user="后来者"))
+        self.settle()
+        self.assertEqual(bar.value(), bar.maximum())
+
+    def test_dismiss_and_clear_do_not_restore_stale_updates(self):
+        bar = self.fill_memo()
+        tab = self.memo._main_tab
+        bar.setValue(0)
+        self.send(1)
+        self.rows()[0]._dismiss()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.settle()
+        self.assertNotIn("项更新", tab._latest.text())
+        tab._latest.click()
+        self.assertEqual(len(self.rows()), 24)
+        bar.setValue(0)
+        self.send(1, 4)
+        tab.clear_all()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.fill_memo()
+        self.assertEqual(len(self.rows()), 25)
+        self.assertEqual(self.rows()[0].count, 1)
+        self.assertFalse(tab._latest.isEnabled())
+
     def test_prices_in_rows_and_filters(self):
         self.send(None, 2)
         self.send(1, gift_id=2001)
@@ -202,6 +328,66 @@ class MemoTests(CatalogTestCase):
             "[观众{A}] 送了 2 个 玫瑰\n单价 5 钻 · 合计 10 钻",
             "[观众{A}] 送了 1 个 新礼物\n价值未知",
         ])
+
+    def test_masked_users_share_codes_across_tools_without_merging_unknowns(self):
+        self.page.set_room("100")
+        self.page._open_tool_deferred(next(m for m in get_tools() if m.name == "点播验证"))
+        orders = self.page._open_wins["点播验证"]
+        with tempfile.TemporaryDirectory() as d:
+            orders.root = Path(d)
+            for msg in [LikeMessage("***", "101"), FollowMessage("***", "101"), LikeMessage("***", "102"),
+                        LikeMessage("***", "0"), LikeMessage("***", "-1"), ChatMessage("***", "101", "写平安"),
+                        GiftMessage("***", "101", "玫瑰", 2001), StarGuardMessage("***", "101", msg_id="7"),
+                        StarGuardMessage("***", "101", msg_id="7")]:
+                self.page.on_message(msg)
+            labels = [r.label.text() for r in self.rows()]
+            self.assertEqual(len(labels), 7)
+            self.assertTrue(all("A01" in labels[i] for i in (0, 1, 5, 6)))
+            self.assertIn("A02", labels[2])
+            self.assertIn("无标识", labels[3])
+            self.assertIn("无标识", labels[4])
+            self.assertEqual(len(orders.engine.queue), 1)
+            self.assertIn("A01", orders.engine.queue[1].view.name)
+            self.assertEqual(orders.engine.queue[1].view.text, "平安")
+        self.page.set_room("200")
+        self.page.on_message(LikeMessage("***", "101"))
+        self.assertIn("A03", self.rows()[-1].label.text())
+        self.assertEqual(self.rows()[-1].count, 1)
+
+    def test_star_guard_filter_and_hook_precision(self):
+        engine = QJSEngine()
+        engine.evaluate("var window={},out='',console={log:s=>out+=s+'\\n'};")
+        self.assertFalse(engine.evaluate(_HOOK_JS).isError())
+        logs = engine.evaluate("""
+            const stream=[], user={nickname:'***',id:9007199254740992,id_str:'9007199254740993'};
+            stream.push({method:'WebcastLikeMessage',payload:{user}});
+            stream.push({method:'WebcastRoomMessage',payload:{common:{user,describe:'恭喜 *** 开通星守护'}}});
+            stream.push({method:'WebcastRoomMessage',payload:{content:'成为No.2本场1000贡献用户'}});
+            out
+        """)
+        data = [_build(json.loads(s.removeprefix("DY_MSG:"))) for s in logs.toString().splitlines()]
+        self.assertEqual([m.user_id for m in data], ["9007199254740993"]*2)
+        self.assertIsInstance(data[-1], StarGuardMessage)
+        self.settings["memo.guard.enabled"] = False
+        self.page.on_message(data[-1])
+        self.assertFalse(self.rows())
+
+    def test_picker_numeric_sort_search_and_selection(self):
+        from PySide6.QtCore import Qt
+        from orderlab.gift_picker import GiftPicker
+        catalog = {k:{"price":v} for k,v in [("礼物10",10),("礼物2",2),("未知",None),("免费",0)]}
+        with patch("orderlab.gift_picker.all_gifts",return_value=catalog):
+            picker = GiftPicker(("礼物10",), self.memo)
+        self.addCleanup(picker.deleteLater)
+        picker.search.setText("礼物2")
+        picker.grid.item(1).setSelected(True)
+        for mode, expected in [(1,[0,2,10,None]), (2,[10,2,0,None]), (0,[10,2,None,0])]:
+            picker.sort.setCurrentIndex(mode)
+            self.assertEqual([picker.grid.item(i).data(Qt.UserRole+1) for i in range(4)], expected)
+            self.assertEqual(set(picker.selected), {"礼物10","礼物2"})
+        picker.search.clear()
+        self.assertTrue(picker.grid.item(0).isSelected())
+        self.assertIn("10 钻", picker.grid.item(0).text())
 
     def test_stack_toggle_dismiss_and_clear(self):
         self.send(0)

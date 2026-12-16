@@ -12,7 +12,7 @@ from gift.gift_info import observe_gift
 from util.overlay_capture import prepare_app_alpha_format
 from util.log_util import ensure_console_logging, ensure_startup_log, get_tagged_logger
 from util.models import GiftMessage, RoomEnterStatusMessage
-from util.paths import app_root, state_file as default_state_file
+from util.paths import app_root, resource_root, state_file as default_state_file, viewer_only
 from util.room_anchors import record_anchor
 
 APP_NAME = "LiveAIO"
@@ -48,7 +48,7 @@ def _set_process_name(name: str) -> None:
 
 
 def _load_app_icon() -> QIcon | None:
-    icon_path = app_root() / "image" / "icon.png"
+    icon_path = resource_root() / "image" / "icon.png"
     if not icon_path.is_file():
         return None
     icon = QIcon(str(icon_path))
@@ -308,7 +308,8 @@ class App(QObject):
         force_system = bool(_cfg.get("use_system_browser", False))
         self._stopping = False
         self._thread = ListenerThread(live_id, route=route, force_system=force_system)
-        self._thread.message_received.connect(self.message_received)
+        self._thread.message_received.connect(self._on_stream_message)
+        self._set_tool_room(live_id if route in ("1", "2") else "")
         self._thread.anchor_changed.connect(self._on_anchor)
         self._thread.status_changed.connect(self.status_changed)
         self._account.set_viewer_open(route == "edge")
@@ -317,8 +318,21 @@ class App(QObject):
         self._thread.finished.connect(self._on_listener_finished)
         self._thread.start()
 
+    def _set_tool_room(self, room: str) -> None:
+        from pages.tools_page import ToolsPage
+        self._win.get_page(ToolsPage).set_room(room)
+
+    def _on_stream_message(self, msg) -> None:
+        thread = self.sender()
+        if not thread or thread is not self._thread or self._stopping:
+            return
+        if isinstance(msg, RoomEnterStatusMessage) and thread._route in ("3", "4"):
+            self._set_tool_room(msg.web_room_id or msg.id_str)
+        self.message_received.emit(msg)
+
     def _on_follow_room(self, room: str) -> None:
         if self.sender() is self._thread and not self._stopping:
+            self._set_tool_room(room)
             from pages.home_page import HomePage
             home = self._win.get_page(HomePage)
             home.follow_page.set_room(room)
@@ -345,6 +359,7 @@ class App(QObject):
             return
         pending = self._pending_connect
         self._thread = None
+        self._set_tool_room("")
         if thread._route == "edge":
             self._account.set_viewer_open(False)
         self._stopping = False
@@ -428,10 +443,12 @@ def run_app() -> int:
     qInstallMessageHandler(_qt_msg_handler)
     logger.info("%s 启动", APP_NAME)
 
-    from util.browser_trim import trim_playwright_browsers
-    trim_playwright_browsers(app_root() / "browsers")
+    if not viewer_only():
+        from util.browser_trim import trim_playwright_browsers
+        trim_playwright_browsers(app_root() / "browsers")
 
     app = App(sys.argv)
     QTimer.singleShot(0, _warmup_background)
-    QTimer.singleShot(0, _defer_save_location)
+    if not viewer_only():
+        QTimer.singleShot(0, _defer_save_location)
     return app.run()

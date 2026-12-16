@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 
 import util.theme as _theme
 from util.log_util import get_tagged_logger
+from util.viewer_identity import RoomNames
 from pages import BasePage, BaseSetting, register
 
 logger = get_tagged_logger("工具", __name__)
@@ -18,6 +19,8 @@ class ToolsPage(BasePage):
     def __init__(self):
         super().__init__()
         self._open_wins: dict[str, object] = {}   # name → window
+        self._room = ""
+        self._names = RoomNames()
         from tools.tool_common import bind_tools_page
         bind_tools_page(self)
         self._build()
@@ -112,6 +115,8 @@ class ToolsPage(BasePage):
         if self._open_wins.get(name) is not None:
             return
         win = meta.cls()
+        if hasattr(win, "set_room"):
+            win.set_room(self._room)
         self._open_wins[name] = win
         logger.info("打开工具: %s", name)
         win.show()
@@ -120,6 +125,15 @@ class ToolsPage(BasePage):
 
     def unregister_tool(self, name: str) -> None:
         self._open_wins.pop(name, None)
+
+    def set_room(self, room: str) -> None:
+        if self._room == room:
+            return
+        self._room = room
+        self._names.reset()
+        for win in self._open_wins.values():
+            if hasattr(win, "set_room"):
+                win.set_room(room)
 
     def _rebuild(self):
         """主题切换时重建 UI。"""
@@ -132,6 +146,7 @@ class ToolsPage(BasePage):
 
     # ── 消息转发给所有已打开的工具 ──────────────
     def on_message(self, msg):
+        msg = self._names.label(msg)
         seen: set[int] = set()
 
         def _dispatch(win):

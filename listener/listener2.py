@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from playwright.async_api import async_playwright
 
 from util.playwright_bootstrap import launch_chromium
-from listener.LiveProtobuf import try_parse_frame
+from listener.LiveProtobuf import try_parse_viewer_frame as try_parse_frame
 from util.log_util import get_listener_logger, make_msg_logger, on_connect_success
 from util.models import CONTROL_STATUS_FINISH, ControlMessage, LiveMessage, is_living_enter_status
 from util.room_enter import (

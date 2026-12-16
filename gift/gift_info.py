@@ -5,12 +5,12 @@ from functools import lru_cache
 
 from util.json_file import json_write_lock, write_json
 from util.log_util import get_tagged_logger
-from util.paths import app_root
+from util.paths import app_root, resource_root
 
 logger = get_tagged_logger("礼物表", __name__)
 _DIR  = str(app_root() / "gift")
 _JSON = os.path.join(_DIR, "gift_info.json")
-_ICON = os.path.join(_DIR, "icon")
+_ICON = str(resource_root() / "gift" / "icon")
 
 
 def _unsigned(value: object, maximum: int) -> int | None:

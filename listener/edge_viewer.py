@@ -7,7 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import Error, async_playwright
 
-from listener.LiveProtobuf import try_parse_frame
+from listener.LiveProtobuf import try_parse_viewer_frame as try_parse_frame
+from listener.like_session import likes
+from util.models import ControlMessage, CONTROL_STATUS_FINISH
 from util.playwright_bootstrap import close_playwright
 from util.room_enter import enter_request_room, parse_room_enter_payload, rendered_room_from_page
 
@@ -36,9 +38,11 @@ def room_from_url(url: str) -> str:
 
 
 class FollowedTabs:
-    def __init__(self, on_room, on_message):
+    def __init__(self, on_room, on_message, support=None):
         self.on_room = on_room
         self.on_message = on_message
+        self.support = support
+        self.ended = set()
         self.active = None
         self.reported_room = None
         self.reported_anchor = None
@@ -51,8 +55,11 @@ class FollowedTabs:
         previous, generation = self.rooms[page]
         if previous != room:
             generation += 1
+            self.ended.discard(page)
             self.rooms[page] = room, generation
             self.room_details.pop(page, None)
+        if self.support and page is self.active:
+            self.support.bind(room if page not in self.ended else "", (id(page), generation))
         if page is self.active and self.reported_room != room:
             self.reported_room = room
             self.reported_anchor = None
@@ -84,6 +91,9 @@ class FollowedTabs:
 
         def navigated(frame):
             if page in self.rooms and frame == page.main_frame:
+                if self.support and page is self.active:
+                    self.support.stop("页面已切换，已停止")
+                self.ended.discard(page)
                 self._sync_room(page)
 
         async def enter_requested(request):
@@ -127,19 +137,25 @@ class FollowedTabs:
                 return
 
             def received(raw):
-                if self.active is not page or self._sync_room(page) != (room, generation):
+                if self.active is not page or page not in self.rooms or self._sync_room(page) != (room, generation):
                     return
                 _, messages = try_parse_frame(raw)
                 for message in messages:
+                    if self.support and isinstance(message, ControlMessage) and message.status == CONTROL_STATUS_FINISH:
+                        self.ended.add(page)
+                        self.support.bind()
                     self.on_message(message)
 
             ws.on("framereceived", received)
 
         def closed(_):
+            self.ended.discard(page)
             self.rooms.pop(page, None)
             self.room_details.pop(page, None)
             self.focus_sessions.pop(page, None)
             if self.active is page:
+                if self.support:
+                    self.support.bind()
                 self.active = None
 
         page.on("framenavigated", navigated)
@@ -188,7 +204,7 @@ async def follow_rooms(state_file, on_room, on_message):
         if state_file and Path(state_file).is_file():
             options["storage_state"] = state_file
         context = await browser.new_context(**options)
-        tabs = FollowedTabs(on_room, on_message)
+        tabs = FollowedTabs(on_room, on_message, likes)
         context.on("page", tabs.attach)
         page = await context.new_page()
         try:
@@ -198,6 +214,10 @@ async def follow_rooms(state_file, on_room, on_message):
             pass
         while browser.is_connected() and context.pages:
             await tabs.select_visible(context.pages)
+            active = tabs.active
+            if active in tabs.rooms and likes.status().running:
+                await likes.tick(active, (id(active), tabs.rooms[active][1]))
             await asyncio.sleep(0.35)
     finally:
+        likes.bind()
         await close_playwright(driver, browser=browser, context=context)

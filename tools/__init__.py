@@ -52,10 +52,12 @@ def get_tools() -> list[_ToolMeta]:
 # 注册所有工具（在这里 import 触发 @register_tool）
 # ─────────────────────────────────────────────
 from tools.memo_tool import MemoTool  # noqa
+from tools.order_tool import OrderTool  # noqa
+from tools.like_tool import LikeTool  # noqa
 
 from tools.tool_common import shutdown_all_tools  # noqa: E402
 
 __all__ = [
-    "MemoTool",
+    "MemoTool", "OrderTool", "LikeTool",
     "get_tools", "register_tool", "shutdown_all_tools",
 ]

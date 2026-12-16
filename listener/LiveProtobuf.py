@@ -94,6 +94,8 @@ if not _descriptor._USE_C_DESCRIPTORS:
 import gzip
 
 from google.protobuf.unknown_fields import UnknownFieldSet
+from listener.star_guard import parse_notice
+from util.viewer_identity import viewer_key, masked
 
 from util.models import (
     ChatMessage as ModelChatMessage,
@@ -103,11 +105,13 @@ from util.models import (
     FansclubMessage as ModelFansclubMessage,
     FollowMessage as ModelFollowMessage,
     GiftMessage as ModelGiftMessage,
+    GiftProgressMessage,
     LikeMessage as ModelLikeMessage,
     LiveMessage,
     OnlineMessage as ModelOnlineMessage,
     RoomRankMessage as ModelRoomRankMessage,
     RoomStatsMessage as ModelRoomStatsMessage,
+    StarGuardMessage,
 )
 
 
@@ -120,11 +124,20 @@ def _g(obj, *keys, default=""):
 
 
 def _user_name(user) -> str:
-    return (getattr(user, "nickname", "") or getattr(user, "nick_name", ""))
+    name = getattr(user, "nickname", "") or getattr(user, "nick_name", "")
+    hidden = getattr(user, "desensitized_nickname", "")
+    if getattr(user, "is_anonymous", False) or getattr(user, "mystery_man", 0):
+        return (hidden if hidden and masked(hidden) else name if masked(name) else "") or "***"
+    return name or hidden
 
 
 def _user_id(user) -> str:
-    return str(getattr(user, "id", "") or getattr(user, "id_str", ""))
+    return viewer_key(user.id_str, user.id, user.webcast_uid, user.sec_uid)
+
+
+def _notice_user(raw):
+    user = User.FromString(raw)
+    return _user_name(user), _user_id(user)
 
 
 def _gift_varints(message) -> dict[int, int]:
@@ -132,8 +145,10 @@ def _gift_varints(message) -> dict[int, int]:
     return {field.field_number: field.data for field in UnknownFieldSet(message) if field.wire_type == 0}
 
 
-def parse_item(method: str, payload: bytes) -> LiveMessage | None:
+def parse_item(method: str, payload: bytes, *, include_progress: bool = False) -> LiveMessage | None:
     try:
+        if guard := parse_notice(method, payload, _notice_user):
+            return guard
         if method == "WebcastChatMessage":
             pb = globals()["ChatMessage"]()
             pb.ParseFromString(payload)
@@ -145,7 +160,7 @@ def parse_item(method: str, payload: bytes) -> LiveMessage | None:
         elif method == "WebcastGiftMessage":
             pb = globals()["GiftMessage"]()
             pb.ParseFromString(payload)
-            if pb.repeatEnd != 1:
+            if pb.repeatEnd != 1 and not include_progress:
                 return None
             user = _user_name(pb.user)
             fields = _gift_varints(pb)
@@ -160,7 +175,7 @@ def parse_item(method: str, payload: bytes) -> LiveMessage | None:
                     gift=gift_name,
                     gift_id=gift_id,
                     count=count,
-                    repeat_end=1,
+                    repeat_end=int(pb.repeatEnd),
                     reported_unit_diamonds=_gift_varints(pb.gift).get(12),  # diamondCount
                 )
 
@@ -245,7 +260,7 @@ def parse_item(method: str, payload: bytes) -> LiveMessage | None:
     return None
 
 
-def try_parse_frame(payload: bytes) -> tuple[bool, list[LiveMessage]]:
+def try_parse_frame(payload: bytes, *, include_progress: bool = False) -> tuple[bool, list[LiveMessage]]:
     """解析 PushFrame/LiveResponse。channel_ok 表示收到通道初始数据（messages 可为空）。"""
     results: list[LiveMessage] = []
     try:
@@ -263,10 +278,18 @@ def try_parse_frame(payload: bytes) -> tuple[bool, list[LiveMessage]]:
         return False, results
 
     for item in response.messagesList:
-        msg = parse_item(item.method, item.payload)
+        msg = parse_item(item.method, item.payload, include_progress=include_progress)
+        if isinstance(msg, (ModelChatMessage, ModelGiftMessage, StarGuardMessage)):
+            msg.msg_id = str(item.msgId or msg.msg_id or "")
+        if isinstance(msg, ModelGiftMessage) and msg.repeat_end != 1:
+            msg = GiftProgressMessage(msg)
         if msg is not None:
             results.append(msg)
     return True, results
+
+
+def try_parse_viewer_frame(payload: bytes) -> tuple[bool, list[LiveMessage]]:
+    return try_parse_frame(payload, include_progress=True)
 
 
 def parse_frame(payload: bytes) -> list[LiveMessage]:

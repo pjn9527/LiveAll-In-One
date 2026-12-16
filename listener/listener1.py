@@ -33,6 +33,8 @@ from playwright.async_api import async_playwright
 
 from util.playwright_bootstrap import launch_chromium
 from util.log_util import get_listener_logger, make_msg_logger, on_connect_success
+from listener.star_guard import notice as guard_notice
+from util.viewer_identity import viewer_key
 from util.models import (
     CONTROL_STATUS_FINISH,
     ChatMessage,
@@ -88,6 +90,7 @@ _HOOK_JS = r"""
     window.__DY_HOOK__ = true;
 
     const oldPush = Array.prototype.push;
+    const roomKeys = new Map();
 
     Array.prototype.push = function (...args) {
         try {
@@ -97,10 +100,14 @@ _HOOK_JS = r"""
                 if (!method) continue;
 
                 const payload = msg.payload || {};
-                const user    = payload.user?.desensitized_nickname
-                             || payload.user?.nickname
-                             || "";
-                const user_id = String(payload.user?.id || payload.user?.id_str || "");
+                const common = payload.common || {};
+                const person = payload.user || common.user || {};
+                const anon = person.is_anonymous || person.isAnonymous || person.mystery_man;
+                const nick = person.desensitized_nickname || person.desensitizedNickname || person.nickname || "";
+                const user = anon && !/[*＊]/.test(nick) ? "***" : nick;
+                const safe = v => typeof v === "number" && !Number.isSafeInteger(v) ? "" : String(v || "");
+                const rawId = safe(person.id_str || person.idStr);
+                const user_id = rawId && rawId !== "0" && rawId !== "-1" ? rawId : safe(person.id);
                 let data = null;
 
                 if (method === "WebcastChatMessage") {
@@ -168,8 +175,24 @@ _HOOK_JS = r"""
                     const status = Number(payload?.status || 0);
                     data = { type: "control", status };
                 }
+                if (["WebcastRoomMessage", "WebcastCommonTextMessage", "WebcastFansclubMessage",
+                     "WebcastNotifyMessage", "WebcastSubscribeMessage", "WebcastSubscriptionMessage"].includes(method)) {
+                    const rich = common.display_text || common.displayText || payload.text || {};
+                    const texts = [common.describe, payload.content, payload.text, rich.default_pattern,
+                                   rich.default_patter, rich.defaultPattern, rich.defaultPatter]
+                                   .filter(x => typeof x === "string" && x.includes("星守护"));
+                    if (texts.length) data = {type:"guard_notice", user, user_id, texts,
+                        msg_id:safe(msg.msgId || msg.msg_id || common.msgId || common.msg_id)};
+                }
 
                 if (data) {
+                    if (data.user_id !== undefined && (!user_id || user_id === "0" || user_id === "-1")) {
+                        const k = safe(person.webcast_uid || person.webcastUid || person.sec_uid || person.secUid);
+                        if (k && !/[*＊]/.test(k) && !["0","-1","null","undefined","[object Object]"].includes(k)) {
+                            if (!roomKeys.has(k)) roomKeys.set(k, String(roomKeys.size + 1));
+                            data.room_key = roomKeys.get(k);
+                        }
+                    }
                     try { console.log("DY_MSG:" + JSON.stringify(data)); } catch(e) {}
                 }
             }
@@ -187,6 +210,10 @@ _HOOK_JS = r"""
 def _build(raw: dict) -> LiveMessage | None:
     t = raw.get("type", "")
     try:
+        if "user_id" in raw:
+            raw = dict(raw, user_id=viewer_key(raw.get("user_id"), "", raw.get("room_key")))
+        if t == "guard_notice":
+            return guard_notice(raw.get("texts", ()), raw.get("user", ""), raw.get("user_id", ""), raw.get("msg_id"))
         if t == "chat":
             return ChatMessage(user=raw["user"], user_id=raw.get("user_id", ""),
                                content=raw.get("content", ""))

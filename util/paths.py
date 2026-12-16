@@ -5,6 +5,25 @@ import os
 import sys
 from pathlib import Path
 
+_viewer_home: Path | None = None
+
+
+def use_viewer_home(folder: Path) -> None:
+    """单文件看播版把可写数据放在当前用户目录，独立于解包路径。"""
+    global _viewer_home
+    folder.mkdir(parents=True, exist_ok=True)
+    _viewer_home = folder
+
+
+def viewer_only() -> bool:
+    return _viewer_home is not None
+
+
+def resource_root() -> Path:
+    if viewer_only():
+        return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return app_root()
+
 
 def is_compiled() -> bool:
     if getattr(sys, "frozen", False):
@@ -17,7 +36,9 @@ def is_compiled() -> bool:
 
 
 def app_root() -> Path:
-    """项目根目录：开发时为仓库根；打包后为 exe 所在目录。"""
+    """持久化数据目录。源码版仍使用仓库根目录。"""
+    if _viewer_home is not None:
+        return _viewer_home
     if is_compiled():
         return Path(os.path.abspath(sys.argv[0])).resolve().parent
     return Path(__file__).resolve().parent.parent
