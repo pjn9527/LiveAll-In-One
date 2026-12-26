@@ -8,20 +8,19 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: macos-viewer-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   mac:
-    name: macOS 15 · ${{ matrix.arch }}
+    name: ${{ matrix.runner }} · ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: macos-viewer-${{ github.ref }}-${{ matrix.runner }}
+      cancel-in-progress: true
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
