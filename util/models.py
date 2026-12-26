@@ -22,6 +22,27 @@ def is_ended_enter_status(status: int) -> bool:
     return status == ROOM_ENTER_STATUS_ENDED
 
 
+@dataclass(frozen=True, slots=True)
+class ViewerFields:
+    """便签诊断只需解析前的字段状态，不携带原昵称或抖音号。"""
+    has_nickname: bool
+    masked_nickname: bool
+    has_display_id: bool
+    anonymous: bool
+    mystery_state: int  # 0、1、2，其他值统一记为 -1
+
+    @property
+    def protect_name(self) -> bool:
+        # mystery_man 是整数。状态 1 也见于非匿名消息，仅在有可用抖音号
+        # 且原昵称完整时采用原昵称。显式匿名、未知状态一律保留遮挡。
+        if self.anonymous:
+            return True
+        if self.mystery_state == 0:
+            return False
+        return not (self.mystery_state == 1 and self.has_display_id
+                    and self.has_nickname and not self.masked_nickname)
+
+
 @dataclass
 class ChatMessage:
     type:    Literal["chat"] = field(default="chat", init=False)
@@ -29,6 +50,7 @@ class ChatMessage:
     user_id: str = ""
     content: str = ""
     msg_id: str = field(default="", repr=False, compare=False)
+    viewer_fields: ViewerFields | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -42,6 +64,8 @@ class GiftMessage:
     repeat_end: int = -1   # 1=连击结束  0=中间帧  -1=未知
     reported_unit_diamonds: int | None = None
     msg_id: str = field(default="", repr=False, compare=False)
+    group_id: str = field(default="", repr=False, compare=False)
+    viewer_fields: ViewerFields | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         self.gift_id = parse_gift_id(self.gift_id)
@@ -64,7 +88,7 @@ class GiftMessage:
 
 @dataclass
 class GiftProgressMessage:
-    """连击过程只用于预估排队位置，不能作为已结算礼物计价。"""
+    """尚未收到结束标志的礼物，可暂记但不能当作已结算。"""
     gift: GiftMessage
     type: Literal["gift_progress"] = field(default="gift_progress", init=False)
 
@@ -95,11 +119,40 @@ class FollowMessage:
     follow_count: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class BoardPosition:
+    rank: int | None
+    row: int
+
+    @property
+    def label(self):
+        return f"第 {self.rank} 位" if self.rank else f"本批第 {self.row} 位"
+
+
 @dataclass
 class OnlineMessage:
     type:    Literal["online"] = field(default="online", init=False)
     current: int = 0
     total:   int = 0
+    # WebcastRoomUserSeqMessage 的本次榜单，只包含可用标识，不是全员名单。
+    ranked_ids: frozenset[str] = field(default_factory=frozenset, repr=False)
+    positions: dict[str, BoardPosition] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_rows(cls, current, total, rows):
+        """保留上游原始顺序，过滤、去重和便签排序都不能改变榜单名次。"""
+        positions = {}
+        for uid, rank, row in rows:
+            if not uid or type(row) is not int or row <= 0:
+                continue
+            if isinstance(rank, str) and rank.isascii() and rank.isdecimal() and len(rank) <= 10:
+                rank = int(rank)
+            if type(rank) is not int or not 0 < rank <= 2**31-1:
+                rank = None
+            old = positions.get(uid)
+            if old is None or (rank and old.rank is None):
+                positions[uid] = BoardPosition(rank, old.row if old else row)
+        return cls(current, total, frozenset(positions), positions)
 
 
 @dataclass

@@ -54,10 +54,11 @@ def get_tools() -> list[_ToolMeta]:
 from tools.memo_tool import MemoTool  # noqa
 from tools.order_tool import OrderTool  # noqa
 from tools.like_tool import LikeTool  # noqa
+from tools.notes_tool import NotesTool  # noqa
 
 from tools.tool_common import shutdown_all_tools  # noqa: E402
 
 __all__ = [
-    "MemoTool", "OrderTool", "LikeTool",
+    "MemoTool", "OrderTool", "LikeTool", "NotesTool",
     "get_tools", "register_tool", "shutdown_all_tools",
 ]

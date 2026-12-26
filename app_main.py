@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from gift.gift_info import observe_gift
 from util.overlay_capture import prepare_app_alpha_format
 from util.log_util import ensure_console_logging, ensure_startup_log, get_tagged_logger
-from util.models import GiftMessage, RoomEnterStatusMessage
+from util.models import GiftMessage, GiftProgressMessage, RoomEnterStatusMessage
 from util.paths import app_root, resource_root, state_file as default_state_file, viewer_only
 from util.room_anchors import record_anchor
 
@@ -145,7 +145,12 @@ class ListenerThread(QThread):
             self._loop = None
 
     def _on_message(self, msg):
-        if isinstance(msg, GiftMessage):
+        if isinstance(msg, GiftProgressMessage):
+            # 部分礼物只有首条消息。学习目录与确认数量是两件独立的事。
+            gift = msg.gift
+            if gift.gift_id:
+                observe_gift(gift.gift, gift.gift_id, gift.reported_unit_diamonds)
+        elif isinstance(msg, GiftMessage):
             observe_gift(msg.gift, msg.gift_id, msg.reported_unit_diamonds)
         elif isinstance(msg, RoomEnterStatusMessage) and msg.anchor:
             room = self._live_id
@@ -168,7 +173,8 @@ class ListenerThread(QThread):
             from listener.edge_viewer import follow_rooms
             self._viewer_task = asyncio.current_task()
             if not self.isInterruptionRequested():
-                await follow_rooms(self._state_file, self._follow_room, self._on_message)
+                opts = {"initial_room": self._live_id} if self._live_id else {}
+                await follow_rooms(self._state_file, self._follow_room, self._on_message, **opts)
             return
         if self._route == "4":
             from listener.listener4 import start_listener
@@ -449,6 +455,18 @@ def run_app() -> int:
 
     app = App(sys.argv)
     QTimer.singleShot(0, _warmup_background)
+    if viewer_only() and sys.argv[1:2] == ["--open-notes"]:
+        # 仅在切换版本时显式传入当前房间，一般启动不自动看播，也不存储上次房间。
+        from pages.tools_page import ToolsPage
+        from tools import get_tools
+        page = app._win.get_page(ToolsPage)
+        page._open_tool(next(meta for meta in get_tools() if meta.name == "弹幕便签"))
+        if len(sys.argv) == 4 and sys.argv[2] == "--resume-room":
+            room = sys.argv[3]
+            if room.isascii() and room.isdigit() and len(room) <= 20:
+                from pages.home_page import HomePage
+                app._win.get_page(HomePage)._enter_route("edge")
+                QTimer.singleShot(0, lambda: app.connect(room, "edge"))
     if not viewer_only():
         QTimer.singleShot(0, _defer_save_location)
     return app.run()

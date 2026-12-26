@@ -93,9 +93,11 @@ if not _descriptor._USE_C_DESCRIPTORS:
 
 import gzip
 
+from google.protobuf.empty_pb2 import Empty
+from google.protobuf.message import DecodeError
 from google.protobuf.unknown_fields import UnknownFieldSet
 from listener.star_guard import parse_notice
-from util.viewer_identity import viewer_key, masked
+from util.viewer_identity import viewer_key, masked, valid_id
 
 from util.models import (
     ChatMessage as ModelChatMessage,
@@ -112,6 +114,7 @@ from util.models import (
     RoomRankMessage as ModelRoomRankMessage,
     RoomStatsMessage as ModelRoomStatsMessage,
     StarGuardMessage,
+    ViewerFields,
 )
 
 
@@ -123,16 +126,23 @@ def _g(obj, *keys, default=""):
     return default
 
 
-def _user_name(user) -> str:
+def _user_name(user, fields=None) -> str:
     name = getattr(user, "nickname", "") or getattr(user, "nick_name", "")
     hidden = getattr(user, "desensitized_nickname", "")
-    if getattr(user, "is_anonymous", False) or getattr(user, "mystery_man", 0):
+    if (fields or _viewer_fields(user)).protect_name:
         return (hidden if hidden and masked(hidden) else name if masked(name) else "") or "***"
     return name or hidden
 
 
 def _user_id(user) -> str:
     return viewer_key(user.id_str, user.id, user.webcast_uid, user.sec_uid)
+
+
+def _viewer_fields(user) -> ViewerFields:
+    state = user.mystery_man
+    return ViewerFields(bool(user.nickname), bool(user.nickname and masked(user.nickname)),
+                        bool(valid_id(user.display_id)), bool(user.is_anonymous),
+                        state if state in (0, 1, 2) else -1)
 
 
 def _notice_user(raw):
@@ -145,6 +155,28 @@ def _gift_varints(message) -> dict[int, int]:
     return {field.field_number: field.data for field in UnknownFieldSet(message) if field.wire_type == 0}
 
 
+def _online_rows(message):
+    # 精简协议只声明了人数。UserSeq 的字段 2 为 ranksList，每行的 2 为 User、3 为 rank、5 为 isHidden。
+    # 不把席位、贡献榜或排行榜变动当作在线证据。单行格式变化不能丢掉其余行及人数。
+    index = 0
+    for item in UnknownFieldSet(message):
+        if item.field_number != 2 or item.wire_type != 2:
+            continue
+        index += 1
+        try:
+            row = UnknownFieldSet(Empty.FromString(item.data))
+            if any(f.field_number == 5 and f.wire_type == 0 and f.data for f in row):
+                continue
+            raw = next((f.data for f in row if f.field_number == 2 and f.wire_type == 2), None)
+            if raw:
+                user = User.FromString(raw)
+                if not user.is_anonymous and user.mystery_man in (0, 1) and (uid := _user_id(user)):
+                    rank = next((f.data for f in row if f.field_number == 3 and f.wire_type == 0), None)
+                    yield uid, rank, index
+        except DecodeError:
+            continue
+
+
 def parse_item(method: str, payload: bytes, *, include_progress: bool = False) -> LiveMessage | None:
     try:
         if guard := parse_notice(method, payload, _notice_user):
@@ -152,39 +184,46 @@ def parse_item(method: str, payload: bytes, *, include_progress: bool = False) -
         if method == "WebcastChatMessage":
             pb = globals()["ChatMessage"]()
             pb.ParseFromString(payload)
-            user = _user_name(pb.user)
+            viewer = _viewer_fields(pb.user)
+            user = _user_name(pb.user, viewer)
             content = getattr(pb, "content", "")
-            if user and content:
-                return ModelChatMessage(user=user, user_id=_user_id(pb.user), content=content)
+            uid = _user_id(pb.user)
+            if (user or uid) and content:
+                return ModelChatMessage(user=user or "***", user_id=uid, content=content,
+                                        viewer_fields=viewer)
 
         elif method == "WebcastGiftMessage":
             pb = globals()["GiftMessage"]()
             pb.ParseFromString(payload)
             if pb.repeatEnd != 1 and not include_progress:
                 return None
-            user = _user_name(pb.user)
+            viewer = _viewer_fields(pb.user)
+            user = _user_name(pb.user, viewer)
             fields = _gift_varints(pb)
             gift_name = pb.gift.name
             gift_id = pb.gift.id or fields.get(2) or pb.giftId
             # 4 = groupCount（每组个数），5 = repeatCount（连击次数）。
             count = (pb.comboCount or fields.get(5) or 1) * (fields.get(4) or 1)
-            if user and (gift_name or gift_id):
+            if gift_name or gift_id:
                 return ModelGiftMessage(
-                    user=user,
+                    user=user or "***",
                     user_id=_user_id(pb.user),
+                    viewer_fields=viewer,
                     gift=gift_name,
                     gift_id=gift_id,
                     count=count,
                     repeat_end=int(pb.repeatEnd),
                     reported_unit_diamonds=_gift_varints(pb.gift).get(12),  # diamondCount
+                    group_id=str(fields.get(11) or ""),  # groupId，仅在本场内合并同一组
                 )
 
         elif method == "WebcastLikeMessage":
             pb = globals()["LikeMessage"]()
             pb.ParseFromString(payload)
             user = _user_name(pb.user)
-            if user:
-                return ModelLikeMessage(user=user, user_id=_user_id(pb.user), count=int(_g(pb, "count", default=1)))
+            uid = _user_id(pb.user)
+            if user or uid:
+                return ModelLikeMessage(user=user or "***", user_id=uid, count=int(_g(pb, "count", default=1)))
 
         elif method == "WebcastMemberMessage":
             pb = globals()["MemberMessage"]()
@@ -210,9 +249,12 @@ def parse_item(method: str, payload: bytes, *, include_progress: bool = False) -
         elif method == "WebcastRoomUserSeqMessage":
             pb = globals()["RoomUserSeqMessage"]()
             pb.ParseFromString(payload)
-            return ModelOnlineMessage(
-                current=int(_g(pb, "total", default=0)),
-                total=int(_g(pb, "totalPvForAnchor", "total_pv_for_anchor", default=0)),
+            # 累计观看量可能是“1.2万”等展示文字，不能让它影响本次榜单和在线人数。
+            views = pb.totalPvForAnchor.strip()
+            return ModelOnlineMessage.from_rows(
+                current=pb.total,
+                total=int(views) if views.isdecimal() and len(views) <= 20 else 0,
+                rows=_online_rows(pb),
             )
 
         elif method == "WebcastFansclubMessage":

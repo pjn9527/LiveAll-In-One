@@ -33,6 +33,20 @@ class CatalogTestCase(unittest.TestCase):
 
 
 class CatalogUpdateTests(CatalogTestCase):
+    def test_progress_only_activity_gift_updates_catalog_without_borrowing_price(self):
+        from app_main import ListenerThread
+        from util.models import GiftProgressMessage
+        thread = ListenerThread("", route="edge", state_file="unused")
+        self.assertIsNone(gift_info.get_diamonds("玫瑰", 818190))
+        thread._on_message(GiftProgressMessage(GiftMessage("观众", "41", "玫瑰", 818190, 1, 0)))
+        thread._on_message(GiftProgressMessage(GiftMessage("观众", "41", "节日新礼", 818191, 1, 0)))
+        self.assertEqual(gift_info.get_gift_name(818191), "节日新礼")
+        self.assertIsNone(gift_info.get_diamonds("玫瑰", 818190))
+        self.assertIsNone(gift_info.get_diamonds("节日新礼", 818191))
+        thread._on_message(GiftProgressMessage(GiftMessage("观众", "41", "节日新礼", 818191, 1, 0, 99)))
+        self.assertEqual(gift_info.get_diamonds("节日新礼", 818191), 99)
+        self.assertEqual(gift_info.get_diamonds("玫瑰", 2001), 1)
+
     def test_edge_updates_the_file_before_broadcast_without_open_tools(self):
         from app_main import ListenerThread
 
@@ -117,6 +131,54 @@ class CatalogUpdateTests(CatalogTestCase):
 
 
 class GiftValueTests(CatalogTestCase):
+    def test_user_sequence_uses_only_visible_rank_ids_and_preserves_count(self):
+        def message(field, body):
+            self.assertLess(len(body), 128)
+            return bytes([field*8+2, len(body)]) + body
+        def row(user, hidden=False, field=2, rank=0):
+            return message(field, message(2, user.SerializeToString()) + bytes([24, rank]) +
+                           (b"\x28\x01" if hidden else b""))
+        viewer = pb.User(id_str="9007199254740993", nickname="测试")
+        opaque = pb.User(webcast_uid="private-fallback")
+        raw = (pb.RoomUserSeqMessage(total=400, totalPvForAnchor="521").SerializeToString()
+               + row(viewer) + row(viewer, rank=11) + row(pb.User(id=53)) + row(pb.User(nickname="测试"))
+               + row(pb.User(id=54), hidden=True) + row(pb.User(id=55, is_anonymous=True))
+               + row(pb.User(id=56), field=5) + row(pb.User(id=57, mystery_man=2))
+               + message(2, b"\x12\xff") + row(opaque))
+        response = pb.LiveResponse()
+        response.messagesList.add(method="WebcastRoomUserSeqMessage", payload=raw)
+        frame = pb.PushFrame(payload=gzip.compress(response.SerializeToString()))
+        success, items = pb.try_parse_viewer_frame(frame.SerializeToString())
+        self.assertTrue(success)
+        snapshot, = items
+        self.assertEqual((snapshot.current, snapshot.total), (400, 521))
+        self.assertEqual(snapshot.ranked_ids, {"9007199254740993", "53", pb._user_id(opaque)})
+        self.assertEqual(snapshot.positions["9007199254740993"].label, "第 11 位")
+        self.assertEqual(snapshot.positions["53"].label, "本批第 3 位")
+        self.assertEqual(snapshot.positions[pb._user_id(opaque)].row, 9)
+        formatted = pb.RoomUserSeqMessage.FromString(raw)
+        formatted.totalPvForAnchor = "1.2万"
+        retained = pb.parse_item("WebcastRoomUserSeqMessage", formatted.SerializeToString())
+        self.assertEqual((retained.current, retained.ranked_ids), (400, snapshot.ranked_ids))
+        self.assertNotIn("private-fallback", str(snapshot.ranked_ids))
+        self.assertNotIn("9007199254740993", repr(snapshot))
+        like = pb.LikeMessage(user=pb.User(id=53), count=1)
+        self.assertEqual(pb.parse_item("WebcastLikeMessage", like.SerializeToString()).user_id, "53")
+
+    def test_group_numbers_and_gifts_without_a_nickname(self):
+        response = pb.LiveResponse()
+        for i, group in enumerate([19, 23, 19]):
+            event = pb.GiftMessage(repeatEnd=int(i==2))
+            event.gift.id = 809909
+            event.user.id = 131
+            event.MergeFromString(bytes([11 << 3, group]))
+            response.messagesList.add(method="WebcastGiftMessage", msgId=31+i, payload=event.SerializeToString())
+        frame = pb.PushFrame(payload=gzip.compress(response.SerializeToString()))
+        _, rows = pb.try_parse_viewer_frame(frame.SerializeToString())
+        self.assertEqual([rows[0].gift.group_id, rows[1].gift.group_id, rows[2].group_id], ["19","23","19"])
+        self.assertEqual(rows[0].gift.display_name, "礼物 #809909")
+        self.assertEqual(rows[0].gift.user, "***")
+
     def test_room_announcements_decode_common_text_and_exclude_rank_and_chat(self):
         def nested(field, payload):
             self.assertLess(len(payload), 128)
@@ -161,6 +223,34 @@ class GiftValueTests(CatalogTestCase):
         self.assertNotEqual(one.user_id, get().user_id)
         msg.user.webcast_uid = "***"
         self.assertFalse(get().user_id)
+
+    def test_viewer_state_is_not_a_boolean(self):
+        for state, anonymous, name, handle, expected in (
+            (0, False, "小禾", "", "小禾"),
+            (1, False, "小禾", "valid-handle", "小禾"),
+            (1, False, "小***", "valid-handle", "小***"),
+            (1, True, "小禾", "valid-handle", "小***"),
+            (1, False, "小禾", "***", "小***"),
+            (1, False, "小禾", "", "小***"),
+            (2, False, "小禾", "valid-handle", "小***"),
+            (17, False, "小禾", "valid-handle", "小***"),
+        ):
+            with self.subTest(state=state, anonymous=anonymous, name=name, handle=handle):
+                user = pb.User(id=232, mystery_man=state, nickname=name, is_anonymous=anonymous,
+                               display_id=handle, desensitized_nickname="小***")
+                packet = pb.LiveResponse()
+                for kind, payload in (("Chat", pb.ChatMessage(content="点歌", user=user)),
+                                      ("Gift", pb.GiftMessage(user=user, repeatEnd=0)),
+                                      ("Gift", pb.GiftMessage(user=user, repeatEnd=1)),
+                                      ("Like", pb.LikeMessage(count=1, user=user))):
+                    if kind == "Gift":
+                        payload.gift.name = "玫瑰"
+                    packet.messagesList.add(method=f"Webcast{kind}Message", payload=payload.SerializeToString())
+                _, msgs = pb.try_parse_viewer_frame(pb.PushFrame(payload=packet.SerializeToString()).SerializeToString())
+                messages = [msgs[0], msgs[1].gift, msgs[2], msgs[3]]
+                self.assertEqual([m.user for m in messages], [expected]*4)
+                self.assertEqual([m.user_id for m in messages], ["232"]*4)
+                self.assertEqual(messages[0].viewer_fields.mystery_state, state if state != 17 else -1)
 
     def test_received_price_catalog_and_unknown(self):
         for gift, gift_id, price, expected in [
@@ -371,6 +461,60 @@ class MemoTests(CatalogTestCase):
         self.settings["memo.guard.enabled"] = False
         self.page.on_message(data[-1])
         self.assertFalse(self.rows())
+
+    def test_page_online_snapshot_matches_gift_and_rejects_unsafe_or_hidden_ids(self):
+        engine = QJSEngine()
+        engine.evaluate("var window={},out='',console={log:s=>out+=s+'\\n'};")
+        self.assertFalse(engine.evaluate(_HOOK_JS).isError())
+        result = engine.evaluate("""
+            const stream=[], opaque={webcastUid:'never-log-this',nickname:'观众'};
+            const rows=[{user:{idStr:'9007199254740993'},rank:'15'},{user:{id:9007199254740992}},
+                        {user:{id:252},isHidden:true},{user:{id:84,isAnonymous:true}},
+                        {user:{id:43,mysteryMan:2}},{user:opaque},{user:{id:99}},{user:{id:99}}];
+            stream.push({method:'WebcastRoomUserSeqMessage',payload:{total:456,ranksList:rows,totalPvForAnchor:'1万'}});
+            stream.push({method:'WebcastGiftMessage',payload:{user:opaque,gift:{name:'测试'},repeatEnd:1}});
+            stream.push({method:'WebcastRoomUserSeqMessage',payload:{ranks_list:[],total:324}});
+            out
+        """)
+        self.assertFalse(result.isError(), result.toString())
+        self.assertNotIn("never-log-this", result.toString())
+        online, present, empty = [_build(json.loads(s.removeprefix("DY_MSG:"))) for s in result.toString().splitlines()]
+        self.assertEqual(online.current, 456)
+        self.assertTrue(present.user_id)
+        self.assertEqual(online.ranked_ids, {"9007199254740993", "99", present.user_id})
+        self.assertEqual(online.positions["9007199254740993"].rank, 15)
+        self.assertEqual(online.positions[present.user_id].label, "本批第 6 位")
+        self.assertEqual(online.positions["99"].row, 7)
+        self.assertEqual(empty.ranked_ids, set())
+
+    def test_page_viewer_field_states_and_anonymous_display(self):
+        engine = QJSEngine()
+        engine.evaluate("var window={},out='',console={log:s=>out+=s+'\\n'};")
+        self.assertFalse(engine.evaluate(_HOOK_JS).isError())
+        result = engine.evaluate("""
+            const stream=[], user={nickname:'正常昵称', desensitizedNickname:'正***', idStr:'789',
+                                   displayId:'private-handle'};
+            stream.push({method:'WebcastChatMessage',payload:{user,content:'问好'}});
+            user.mysteryMan = 1;
+            stream.push({method:'WebcastGiftMessage',payload:{user,gift:{name:'测试'},repeatEnd:1}});
+            for (const override of [{mysteryMan:2}, {mysteryMan:true}, {isAnonymous:true},
+                                    {displayId:"***"}, {mysteryMan:88}, {nickname:"正***"}]) {
+                const person = Object.assign({},user,override);
+                stream.push({method:'WebcastChatMessage',payload:{user:person,content:'问好'}});
+            }
+            stream.push({method:'WebcastChatMessage',payload:{user:{idStr:'456'},content:'问好'}});
+            out
+        """)
+        self.assertNotIn('private-handle', result.toString())
+        chat, present, *protected, missing = [_build(json.loads(s.removeprefix("DY_MSG:"))) for s in result.toString().splitlines()]
+        self.assertEqual((chat.user, present.user, missing.user), ("正常昵称", "正常昵称", "***"))
+        self.assertEqual([m.user for m in protected], ["正***"]*6)
+        self.assertEqual((chat.user_id, present.user_id, missing.user_id), ("789", "789", "456"))
+        self.assertTrue(chat.viewer_fields.has_display_id)
+        self.assertEqual(chat.viewer_fields.mystery_state, 0)
+        self.assertEqual(present.viewer_fields.mystery_state, 1)
+        self.assertEqual([m.viewer_fields.mystery_state for m in protected], [2, -1, 1, 1, -1, 1])
+        self.assertFalse(missing.viewer_fields.has_nickname)
 
     def test_picker_numeric_sort_search_and_selection(self):
         from PySide6.QtCore import Qt

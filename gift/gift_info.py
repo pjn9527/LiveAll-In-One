@@ -135,6 +135,9 @@ def get_diamonds(gift_name: str, gift_id: int = 0) -> int | None:
     catalog = _load()
     key = catalog.by_id.get(gift_id, catalog.by_name.get(gift_name))
     entry = catalog.entries.get(key)
+    # 活动礼物可能与旧礼物同名。已知两个编号不同，不能借用旧单价。
+    if entry and gift_id and parse_gift_id(entry.get("gift_id")) not in (0, gift_id):
+        return None
     return parse_diamonds(entry.get("price")) if entry else None
 
 

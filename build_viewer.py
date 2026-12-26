@@ -31,7 +31,8 @@ def main():
     for name in ("listener.listener3", "listener.listener4", "mitmproxy", "mitmproxy_rs", "pydivert"):
         command += ["--exclude-module", name]
     # 仅打包公开资源。禁止整体复制工程、配置、登录状态和历史日志。
-    for filename, target in (("gift/gift_info.json", "gift"), ("gift/icon/*.png", "gift/icon"),
+    for filename, target in (("listener/prepare_reply.js", "listener"),
+                             ("gift/gift_info.json", "gift"), ("gift/icon/*.png", "gift/icon"),
                              ("image/icon.png", "image"), ("LICENSE", ".")):
         command += ["--add-data", f"{ROOT / filename}{os.pathsep}{target}"]
     subprocess.run([*command, str(ROOT / "viewer_main.py")], cwd=ROOT, env=env, check=True)

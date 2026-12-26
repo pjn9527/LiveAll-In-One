@@ -44,11 +44,13 @@ from util.models import (
     FansclubMessage,
     FollowMessage,
     GiftMessage,
+    GiftProgressMessage,
     LikeMessage,
     LiveMessage,
     OnlineMessage,
     RoomRankMessage,
     RoomStatsMessage,
+    ViewerFields,
     is_living_enter_status,
 )
 from util.room_enter import (
@@ -91,6 +93,28 @@ _HOOK_JS = r"""
 
     const oldPush = Array.prototype.push;
     const roomKeys = new Map();
+    const safe = v => typeof v === "number" && !Number.isSafeInteger(v) ? "" : String(v || "");
+    const usable = v => !!v && !/[*＊]|^-|^(0+|null|none|undefined|unknown|anonymous|\[object object\])$/i.test(v);
+    function identity(person) {
+        const text = safe(person.id_str || person.idStr).trim();
+        const id = usable(text) ? text : safe(person.id).trim();
+        if (usable(id)) return {user_id:id};
+        const key = [person.webcast_uid, person.webcastUid, person.sec_uid, person.secUid]
+                    .map(safe).find(usable);
+        if (!key) return {user_id:""};
+        if (!roomKeys.has(key)) roomKeys.set(key, String(roomKeys.size + 1));
+        return {user_id:"", room_key:roomKeys.get(key)};
+    }
+    function onlineRows(payload) {
+        const rows = payload.ranks_list || payload.ranksList || payload.ranks || [];
+        if (!Array.isArray(rows)) return [];
+        return rows.map((row, i) => {
+            const u = row && row.user;
+            if (!u || row.is_hidden || row.isHidden || u.is_anonymous || u.isAnonymous) return null;
+            if (![0, 1, "0", "1", false].includes(u.mystery_man ?? u.mysteryMan ?? 0)) return null;
+            return Object.assign(identity(u), {rank:safe(row.rank), row:i+1});
+        }).filter(key => key && (key.user_id || key.room_key));
+    }
 
     Array.prototype.push = function (...args) {
         try {
@@ -102,25 +126,36 @@ _HOOK_JS = r"""
                 const payload = msg.payload || {};
                 const common = payload.common || {};
                 const person = payload.user || common.user || {};
-                const anon = person.is_anonymous || person.isAnonymous || person.mystery_man;
-                const nick = person.desensitized_nickname || person.desensitizedNickname || person.nickname || "";
-                const user = anon && !/[*＊]/.test(nick) ? "***" : nick;
-                const safe = v => typeof v === "number" && !Number.isSafeInteger(v) ? "" : String(v || "");
-                const rawId = safe(person.id_str || person.idStr);
-                const user_id = rawId && rawId !== "0" && rawId !== "-1" ? rawId : safe(person.id);
+                const anonymous = !!(person.is_anonymous || person.isAnonymous);
+                // 与 ViewerFields.protect_name 保持一致，不能把状态 1 直接当作 true。
+                const state = person.mystery_man ?? person.mysteryMan ?? 0;
+                const mystery_state = state === false ? 0 :
+                    [0, 1, 2, "0", "1", "2"].includes(state) ? Number(state) : -1;
+                const original = person.nickname || person.nick_name || person.nickName || "";
+                const hidden = person.desensitized_nickname || person.desensitizedNickname || "";
+                const masked = v => /[*＊]|^(匿名|匿名用户|神秘人|神秘观众)$| · 无标识$/.test(v);
+                const display = safe(person.display_id || person.displayId).trim();
+                const has_display_id = !!display && !masked(display) &&
+                    !/^-|^(0+|null|none|undefined|unknown|anonymous|\[object object\])$/i.test(display);
+                const masked_nickname = masked(original);
+                const protect = anonymous || (mystery_state !== 0 &&
+                    !(mystery_state === 1 && has_display_id && original && !masked_nickname));
+                const user = protect ? (masked(hidden) ? hidden : masked_nickname ? original : "***")
+                                     : original || hidden;
+                const {user_id, room_key} = identity(person);
                 let data = null;
 
                 if (method === "WebcastChatMessage") {
                     const content = payload.content || "";
-                    if (user && content)
+                    if (content)
                         data = { type: "chat", user, user_id, content };
                 }
                 else if (method === "WebcastGiftMessage") {
                     const detail = payload.gift || {};
                     const gift = detail.name || "";
                     const gift_id = String(detail.id || payload.gift_id || payload.giftId || "");
-                    const repeat_end = Number(payload.repeat_end ?? payload.repeatEnd);
-                    if (user && (gift || gift_id) && repeat_end === 1) {
+                    const repeat_end = Number(payload.repeat_end ?? payload.repeatEnd ?? 0);
+                    if (gift || gift_id) {
                         const repeats = Number(payload.combo_count ?? payload.comboCount)
                                      || Number(payload.repeat_count ?? payload.repeatCount) || 1;
                         const group = Number(payload.group_count ?? payload.groupCount) || 1;
@@ -128,13 +163,15 @@ _HOOK_JS = r"""
                         const priceKey = ["diamond_count", "diamondCount"].find(
                             key => Object.prototype.hasOwnProperty.call(detail, key)
                         );
-                        data = { type: "gift", user, user_id, gift, gift_id, count: repeats * group,
+                        data = { type: "gift", user: user || "***", user_id, gift, gift_id, count: repeats * group,
+                                 group_id: safe(payload.group_id || payload.groupId),
+                                 msg_id: safe(common.msg_id || common.msgId),
                                  repeat_end, reported_unit_diamonds: priceKey ? detail[priceKey] : null };
                     }
                 }
                 else if (method === "WebcastLikeMessage") {
                     const count = Number(payload?.count || 1);
-                    if (user) data = { type: "like", user, user_id, count };
+                    if (user || user_id || room_key) data = { type: "like", user:user || "***", user_id, count };
                 }
                 else if (method === "WebcastMemberMessage") {
                     if (user) data = { type: "enter", user, user_id };
@@ -146,7 +183,8 @@ _HOOK_JS = r"""
                     data = {
                         type:    "online",
                         current: Number(payload?.total || 0),
-                        total:   Number(payload?.total_pv_for_anchor || 0),
+                        total:   Number(payload.total_pv_for_anchor || payload.totalPvForAnchor) || 0,
+                        ranked:  onlineRows(payload),
                     };
                 }
                 else if (method === "WebcastFansclubMessage") {
@@ -186,13 +224,12 @@ _HOOK_JS = r"""
                 }
 
                 if (data) {
-                    if (data.user_id !== undefined && (!user_id || user_id === "0" || user_id === "-1")) {
-                        const k = safe(person.webcast_uid || person.webcastUid || person.sec_uid || person.secUid);
-                        if (k && !/[*＊]/.test(k) && !["0","-1","null","undefined","[object Object]"].includes(k)) {
-                            if (!roomKeys.has(k)) roomKeys.set(k, String(roomKeys.size + 1));
-                            data.room_key = roomKeys.get(k);
-                        }
+                    if (data.type === "gift" || data.type === "chat") {
+                        data.viewer_fields = {
+                            has_nickname: !!original, masked_nickname, has_display_id, anonymous, mystery_state
+                        };
                     }
+                    if (data.user_id !== undefined && room_key) data.room_key = room_key;
                     try { console.log("DY_MSG:" + JSON.stringify(data)); } catch(e) {}
                 }
             }
@@ -214,15 +251,28 @@ def _build(raw: dict) -> LiveMessage | None:
             raw = dict(raw, user_id=viewer_key(raw.get("user_id"), "", raw.get("room_key")))
         if t == "guard_notice":
             return guard_notice(raw.get("texts", ()), raw.get("user", ""), raw.get("user_id", ""), raw.get("msg_id"))
+        fields = raw.get("viewer_fields")
+        viewer = None
+        if isinstance(fields, dict):
+            state = fields.get("mystery_state")
+            viewer = ViewerFields(has_nickname=fields.get("has_nickname") is True,
+                                  masked_nickname=fields.get("masked_nickname") is True,
+                                  has_display_id=fields.get("has_display_id") is True,
+                                  anonymous=fields.get("anonymous") is True,
+                                  mystery_state=state if type(state) is int and state in (0, 1, 2) else -1)
         if t == "chat":
-            return ChatMessage(user=raw["user"], user_id=raw.get("user_id", ""),
-                               content=raw.get("content", ""))
+            if not raw.get("user") and not raw.get("user_id"):
+                return None
+            return ChatMessage(user=raw.get("user") or "***", user_id=raw.get("user_id", ""),
+                               content=raw.get("content", ""), viewer_fields=viewer)
         if t == "gift":
-            return GiftMessage(user=raw["user"], user_id=raw.get("user_id", ""),
+            gift = GiftMessage(user=raw["user"], user_id=raw.get("user_id", ""),
                                gift=raw.get("gift", ""), gift_id=raw.get("gift_id", 0),
                                count=int(raw.get("count", 1)),
                                repeat_end=int(raw.get("repeat_end", -1)),
-                               reported_unit_diamonds=raw.get("reported_unit_diamonds"))
+                               reported_unit_diamonds=raw.get("reported_unit_diamonds"),
+                               msg_id=raw.get("msg_id", ""), group_id=raw.get("group_id", ""), viewer_fields=viewer)
+            return GiftProgressMessage(gift) if gift.repeat_end == 0 else gift
         if t == "like":
             return LikeMessage(user=raw["user"], user_id=raw.get("user_id", ""),
                                count=int(raw.get("count", 1)))
@@ -231,8 +281,9 @@ def _build(raw: dict) -> LiveMessage | None:
         if t == "follow":
             return FollowMessage(user=raw["user"], user_id=raw.get("user_id", ""))
         if t == "online":
-            return OnlineMessage(current=int(raw.get("current", 0)),
-                                 total=int(raw.get("total", 0)))
+            rows = ((viewer_key(row.get("user_id"), "", row.get("room_key")), row.get("rank"), row.get("row"))
+                    for row in raw.get("ranked") or () if isinstance(row, dict))
+            return OnlineMessage.from_rows(int(raw.get("current") or 0), int(raw.get("total") or 0), rows)
         if t == "fansclub":
             return FansclubMessage(user=raw.get("user", ""), user_id=raw.get("user_id", ""),
                                    content=raw.get("content", ""))
