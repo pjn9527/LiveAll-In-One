@@ -59,6 +59,14 @@ def build_command(icon):
     return [*command, str(ROOT / "viewer_main.py")]
 
 
+def verify_mac_arch(executable, arch):
+    # Xcode 的 lipo 会把 -verify_arch 后的所有参数都当作架构名。
+    actual = subprocess.check_output(["lipo", "-archs", executable], text=True).split()
+    if arch not in actual:
+        raise RuntimeError(f"{executable.name} 的架构为 {actual}，缺少 {arch}")
+    print(f"{executable.name}: {', '.join(actual)}")
+
+
 def archive_mac(dist):
     """保留 .app 符号链接和执行权限，再从压缩包解出一份核对签名。"""
     app = dist / "LiveAIO.app"
@@ -74,7 +82,7 @@ def archive_mac(dist):
         restored = root / app.name
         subprocess.run(["codesign", "--verify", "--deep", "--strict", restored], check=True)
         executable = restored / "Contents" / "MacOS" / "LiveAIO"
-        subprocess.run(["lipo", "-verify_arch", arch, executable], check=True)
+        verify_mac_arch(executable, arch)
         output.replace(archive)
     with archive.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()

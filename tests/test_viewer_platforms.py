@@ -11,6 +11,15 @@ from viewer_main import prepare
 
 
 class ViewerPlatformTests(unittest.TestCase):
+    def test_mac_architecture_check_accepts_universal_and_rejects_wrong_arch(self):
+        executable = Path("LiveAIO.app/Contents/MacOS/LiveAIO")
+        with patch("build_viewer.subprocess.check_output", return_value="x86_64 arm64\n") as lipo:
+            build_viewer.verify_mac_arch(executable, "arm64")
+            lipo.assert_called_once_with(["lipo", "-archs", executable], text=True)
+            lipo.return_value = "x86_64\n"
+            with self.assertRaisesRegex(RuntimeError, "arm64"):
+                build_viewer.verify_mac_arch(executable, "arm64")
+
     def test_mac_data_outside_bundle_survives_update(self):
         with (tempfile.TemporaryDirectory() as temp,
               patch.object(Path, "home", return_value=Path(temp)),
