@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from util.playwright_bootstrap import ensure_configured, launch_chromium
+from util.playwright_bootstrap import ensure_configured, launch_chromium, legacy_browser_options
 from util.log_util import get_tagged_logger
 from util.paths import state_file as _default_state_file
 
@@ -139,8 +139,9 @@ _CONFIRM_JS = """
 
 
 async def _launch_installed_chromium(p):
+    from config import viewer_browser
     ensure_configured()
-    return await launch_chromium(p, headless=False, force_system=True)
+    return await launch_chromium(p, headless=False, force_system=True, channel=viewer_browser())
 
 
 async def _close_browser_quietly(browser) -> None:
@@ -159,18 +160,10 @@ async def _run_login(state_file: str) -> bool:
     logger.info("启动登录流程，请在系统 Edge/Chrome 中扫码，完成后点击右下角按钮…")
 
     async with async_playwright() as p:
-        try:
-            browser = await _launch_installed_chromium(p)
-        except Exception as e:
-            logger.error("启动系统 Chromium 浏览器失败: %s", e)
-            return False
+        browser = await _launch_installed_chromium(p)
 
         context = await browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/136.0.0.0 Safari/537.36"
-            ),
+            **legacy_browser_options(),
             viewport={"width": 1280, "height": 800},
         )
         page = await context.new_page()

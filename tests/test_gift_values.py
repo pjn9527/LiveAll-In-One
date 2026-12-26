@@ -65,7 +65,7 @@ class CatalogUpdateTests(CatalogTestCase):
 
         thread.message_received.connect(receive)
 
-        async def watch(state_file, on_room, on_message):
+        async def watch(state_file, on_room, on_message, **kwargs):
             for msg in messages:
                 on_message(msg)
 

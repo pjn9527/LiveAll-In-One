@@ -74,6 +74,10 @@ def _ensure_admin(launcher_exe: str, launcher_params: str | None) -> None:
 
 
 if __name__ == "__main__":
+    if sys.platform == "darwin":
+        from viewer_main import main
+        sys.exit(main())
+
     # 尽早把仓库根放进 path，便于 boot 写入统一 session 日志
     _script_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
     if _script_dir not in sys.path:

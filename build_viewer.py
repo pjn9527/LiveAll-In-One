@@ -1,33 +1,54 @@
-"""从项目虚拟环境构建单文件看播版，所有中间产物都在 build/ 内。"""
+"""在目标平台构建 Windows EXE 或 macOS .app，所有产物位于 build/。"""
+import hashlib
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
-
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 
 
-def main():
-    BUILD.mkdir(exist_ok=True)
+def make_icon():
+    source = ROOT / "image" / "icon.png"
+    if sys.platform == "darwin":
+        icon = BUILD / "LiveAIO.icns"
+        with tempfile.TemporaryDirectory(dir=BUILD) as temp:
+            iconset = Path(temp) / "LiveAIO.iconset"
+            iconset.mkdir()
+            for size in (16, 32, 128, 256, 512):
+                for factor, suffix in ((1, ""), (2, "@2x")):
+                    dest = iconset / f"icon_{size}x{size}{suffix}.png"
+                    pixels = str(size * factor)
+                    subprocess.run(["sips", "-z", pixels, pixels, source, "--out", dest],
+                                   check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icon], check=True)
+        return icon
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
     icon = BUILD / "viewer.ico"
-    logo = QImage(str(ROOT / "image" / "icon.png"))
+    logo = QImage(str(source))
     if not logo.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(str(icon), "ICO"):
         raise RuntimeError("不能生成 Windows 图标")
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(BUILD / "packaging-tools")
-    env["PYINSTALLER_CONFIG_DIR"] = str(BUILD / "cache")
+    return icon
+
+
+def build_command(icon):
+    mac = sys.platform == "darwin"
     command = [
-        sys.executable, "-B", "-m", "PyInstaller", "--onefile", "--windowed", "--noupx",
+        sys.executable, "-B", "-m", "PyInstaller", "--onedir" if mac else "--onefile",
+        "--windowed", "--noupx", "--noconfirm",
         "--name", "LiveAIO", "--icon", str(icon), "--log-level", "WARN",
         "--distpath", str(BUILD / "viewer-dist"), "--workpath", str(BUILD / "viewer-work"),
         "--specpath", str(BUILD / "viewer-spec"), "--paths", str(ROOT),
         "--hidden-import", "google._upb._message",
         "--collect-data", "playwright",
     ]
+    if mac:
+        command += ["--osx-bundle-identifier", "io.github.pjn9527.liveaio.viewer"]
     for name in ("listener.listener3", "listener.listener4", "mitmproxy", "mitmproxy_rs", "pydivert"):
         command += ["--exclude-module", name]
     # 仅打包公开资源。禁止整体复制工程、配置、登录状态和历史日志。
@@ -35,8 +56,43 @@ def main():
                              ("gift/gift_info.json", "gift"), ("gift/icon/*.png", "gift/icon"),
                              ("image/icon.png", "image"), ("LICENSE", ".")):
         command += ["--add-data", f"{ROOT / filename}{os.pathsep}{target}"]
-    subprocess.run([*command, str(ROOT / "viewer_main.py")], cwd=ROOT, env=env, check=True)
-    print(BUILD / "viewer-dist" / "LiveAIO.exe")
+    return [*command, str(ROOT / "viewer_main.py")]
+
+
+def archive_mac(dist):
+    """保留 .app 符号链接和执行权限，再从压缩包解出一份核对签名。"""
+    app = dist / "LiveAIO.app"
+    arch = platform.machine()
+    if arch not in ("arm64", "x86_64"):
+        raise RuntimeError(f"无法识别 Mac 架构 {arch}")
+    archive = dist / f"LiveAIO-macOS-{arch}.zip"
+    with tempfile.TemporaryDirectory(dir=BUILD) as temp:
+        root = Path(temp)
+        output = root / archive.name
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", app, output], check=True)
+        subprocess.run(["ditto", "-x", "-k", output, root], check=True)
+        restored = root / app.name
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", restored], check=True)
+        executable = restored / "Contents" / "MacOS" / "LiveAIO"
+        subprocess.run(["lipo", "-verify_arch", arch, executable], check=True)
+        output.replace(archive)
+    with archive.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    return archive
+
+
+def main():
+    if sys.platform not in ("win32", "darwin"):
+        raise SystemExit("请在目标 Windows 或 macOS 系统上构建看播版。")
+    BUILD.mkdir(exist_ok=True)
+    env = os.environ.copy()
+    if sys.platform == "win32":
+        env["PYTHONPATH"] = str(BUILD / "packaging-tools")
+    env["PYINSTALLER_CONFIG_DIR"] = str(BUILD / "cache")
+    subprocess.run(build_command(make_icon()), cwd=ROOT, env=env, check=True)
+    dist = BUILD / "viewer-dist"
+    print(archive_mac(dist) if sys.platform == "darwin" else dist / "LiveAIO.exe")
 
 
 if __name__ == "__main__":

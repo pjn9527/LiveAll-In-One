@@ -120,7 +120,7 @@ class AccountControls(QWidget):
         busy = self.session.worker is not None
         text, can_login = get_login_ui_state(str(self.session.path))
         if self.session.viewer_open and can_login:
-            text = "本次看播可在 Edge 窗口内登录"
+            text = "可在看播窗口中临时登录"
         self.status.setText("正在登录…" if busy else self.session.error or text)
         self.login_btn.setVisible(busy or (can_login and not self.session.viewer_open))
         self.login_btn.setEnabled(not busy)

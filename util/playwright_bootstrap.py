@@ -113,11 +113,57 @@ def _system_launch_opts(headless: bool) -> tuple[bool, list[str]]:
     return True, args
 
 
-def _system_channels(channel: str | None) -> tuple[str, ...]:
-    """默认先试 Edge，再试 Chrome。指定通道时只启动该浏览器。"""
+BROWSER_NAMES = {"msedge": "Edge", "chrome": "Chrome"}
+
+
+def system_channels(channel: str | None = None) -> tuple[str, ...]:
+    """自动模式在 Mac 首选 Chrome，在 Windows 首选 Edge。"""
     if channel in ("msedge", "chrome"):
         return (channel,)
+    if sys.platform == "darwin":
+        return ("chrome", "msedge")
     return ("msedge", "chrome")
+
+
+def automatic_browser_hint() -> str:
+    first, second = system_channels()
+    return f"优先打开 {BROWSER_NAMES[first]}，启动失败时尝试 {BROWSER_NAMES[second]}。"
+
+
+def legacy_browser_options() -> dict:
+    """保留 Windows 旧线路和登录窗口的兼容设置，其他平台使用浏览器原生信息。"""
+    if sys.platform != "win32":
+        return {}
+    return {"user_agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+    )}
+
+
+async def launch_system_browser(p, *, channel="auto", headless=False, args=None):
+    """只在浏览器启动失败时换用下一个通道，绝不重试已开始的看播会话。"""
+    from playwright.async_api import Error
+
+    channels = system_channels(channel)
+    options = {"headless": headless}
+    if args is not None:
+        options["args"] = args
+    last_error = None
+    for candidate in channels:
+        try:
+            browser = await p.chromium.launch(channel=candidate, **options)
+        except (Error, OSError) as exc:
+            logger.warning("系统浏览器 %s 启动失败", candidate)
+            last_error = exc
+            continue
+        logger.info("已启动系统浏览器 %s (headless=%s)", candidate, headless)
+        return browser, candidate
+
+    if len(channels) == 1:
+        name = "Google Chrome" if channel == "chrome" else "Microsoft Edge"
+        raise RuntimeError(f"无法打开 {name}，请检查安装或在「设置 → 系统」改为自动。") from last_error
+    hint = "请将浏览器安装到「应用程序」目录。" if sys.platform == "darwin" else "请确认已安装其中一款浏览器。"
+    raise RuntimeError(f"无法打开 Edge 或 Chrome，{hint}") from last_error
 
 
 async def launch_chromium(
@@ -127,7 +173,7 @@ async def launch_chromium(
     force_system: bool = False,
     channel: str | None = None,
 ):
-    """优先启动 bundled Chromium，需要系统浏览器时依次尝试 Edge 和 Chrome。
+    """优先启动 bundled Chromium，需要系统浏览器时按偏好选择通道。
 
     force_system=True：始终使用系统浏览器（登录扫码等场景）。
     channel：指定系统浏览器通道（"chrome" / "msedge"），跳过 bundled 且只试该通道。
@@ -153,24 +199,9 @@ async def launch_chromium(
                 logger.warning("bundled 浏览器启动失败，回退系统浏览器: %s", e)
                 mark_system_browser()
 
-    channels = _system_channels(channel)
     launch_headless, args = _system_launch_opts(headless)
-    last_error: Exception | None = None
-    for ch in channels:
-        try:
-            browser = await p.chromium.launch(
-                channel=ch,
-                headless=launch_headless,
-                args=args,
-            )
-            name = "Chrome" if ch == "chrome" else "Edge"
-            logger.info("已启动系统浏览器: %s (headless=%s)", name, headless)
-            return browser
-        except Exception as e:
-            last_error = e
-            logger.debug("系统浏览器 %s 启动失败: %s", ch, e)
-
-    raise RuntimeError("未能启动系统 Edge/Chrome，请确认已安装") from last_error
+    browser, _ = await launch_system_browser(p, channel=channel, headless=launch_headless, args=args)
+    return browser
 
 
 async def close_playwright(
@@ -210,7 +241,7 @@ def log_browser_mode() -> None:
     ensure_configured()
     if use_system_browser():
         reason = "用户偏好" if prefer_system_browser() else "未找到项目 browsers/"
-        logger.info("Playwright: 使用系统浏览器，优先 Edge（%s）", reason)
+        logger.info("Playwright: 使用系统浏览器（%s）", reason)
     else:
         exe = bundled_chrome_exe()
         if exe is not None:

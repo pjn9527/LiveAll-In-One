@@ -1,0 +1,59 @@
+name: LiveAIO macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/macos-viewer]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-viewer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: macOS 15 · ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install viewer dependencies
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          python -m pip install --only-binary=:all: -r requirements-viewer.txt pyinstaller==6.22.3 wsproto==1.3.2
+      - name: Test viewer and queue
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -B -m unittest discover -s tests -q
+      - name: Test local chat and gifts in Edge and Chrome
+        run: python -B tests/check_viewer_browsers.py
+      - name: Package the native app
+        run: python -B build_viewer.py
+      - name: Launch the extracted app and verify both browsers
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: python -B tests/check_mac_bundle.py both
+      - name: Record checksum
+        run: cat build/viewer-dist/LiveAIO-macOS-*.zip.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload verified Mac app
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/viewer-dist/LiveAIO-macOS-${{ matrix.arch }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14

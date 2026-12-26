@@ -12,7 +12,7 @@ _PREPARE_REPLY = Path(__file__).with_name("prepare_reply.js").read_text(encoding
 
 
 class ReplySession:
-    """Qt 提交一次请求，由绑定的 Edge 看播线程处理。换页、超时不重试。"""
+    """Qt 提交一次请求，由绑定的看播线程处理。换页、超时不重试。"""
     def __init__(self):
         self._lock = Lock()
         self._visit = None
@@ -33,7 +33,7 @@ class ReplySession:
     def prepare(self, room, uid, name, text, ids=(), ambiguous=False, *, chats=(), gifts=()):
         with self._lock:
             if not room or self._room != room or self._visit is None:
-                raise ValueError("请在「跟随 Edge 看播」里打开本场")
+                raise ValueError("请在「跟随浏览器看播」里打开本场")
             if self._pending and not self._pending[0].done():
                 raise ValueError("请等上一条草稿处理完")
             if any(c in text + name for c in "\r\n\u2028\u2029"):

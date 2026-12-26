@@ -1,4 +1,5 @@
 """弹幕便签。未进房时可直接预览，进房后共用看播消息。"""
+import sys
 from collections import Counter, defaultdict
 from html import escape
 from time import monotonic
@@ -29,7 +30,7 @@ def _style():
     muted = c["text_muted"] if dark() else "#686E82"
     border = c["hover"] if dark() else "#DCDFE9"
     return f"""
-        QWidget {{ color:{ink}; font:14px "Microsoft YaHei UI"; }}
+        QWidget {{ color:{ink}; font:14px "{theme.UI_FONT}"; }}
         QWidget#notesRoot {{ background:{c['bg']}; }}
         QFrame#bar, QDialog {{ background:{c['card']}; }}
         QFrame#bar {{ border-bottom:1px solid {border}; }}
@@ -292,10 +293,13 @@ class NotesTool(ToolSingleton, QMainWindow):
         menu.addAction("独立手动队列", lambda: self.switch_book(self.offline_book))
         self.source.setMenu(menu)
         self.log_menu = QMenu(self.source)
-        self.mark_action = self.log_menu.addAction("标记此刻    Ctrl+M", self.mark_now)
+        # macOS 的 ⌘M 留给系统最小化窗口。
+        mark = QKeySequence("Ctrl+Shift+M" if sys.platform == "darwin" else "Ctrl+M")
+        self._mark_hint = mark.toString(QKeySequence.NativeText)
+        self.mark_action = self.log_menu.addAction(f"标记此刻    {self._mark_hint}", self.mark_now)
         self.log_menu.addAction("查看实测摘要", lambda: self._open_log(False))
         self.log_menu.addAction("打开日志目录", lambda: self._open_log(True))
-        QShortcut(QKeySequence("Ctrl+M"), self, activated=self.mark_now)
+        QShortcut(mark, self, activated=self.mark_now)
         self.source.setObjectName("source")
         self.source.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         caption.addWidget(self.source)
@@ -351,7 +355,7 @@ class NotesTool(ToolSingleton, QMainWindow):
         box.addLayout(content, 1)
         content.addWidget(self.scroll, 1)
         self.panel = QueuePanel()
-        QShortcut(QKeySequence("Ctrl+N"), self, activated=self.open_manual)
+        QShortcut(self.panel.manual_key, self, activated=self.open_manual)
         self.panel.changed.connect(self.queue_status)
         self.panel.drag_started.connect(self.open_for_drag)
         self.panel.drag_finished.connect(self.close_after_drag)
@@ -606,7 +610,7 @@ class NotesTool(ToolSingleton, QMainWindow):
 
     def _prepare_reply(self, card, text):
         if not self.room or not self.isVisible() or self._by_viewer.get(card.note) is not card:
-            card.set_reply_result("请先用「跟随 Edge 看播」进入直播间")
+            card.set_reply_result("请先用「跟随浏览器看播」进入直播间")
             return
         if self._reply:
             card.set_reply_result("请等上一条草稿处理完")
@@ -677,7 +681,7 @@ class NotesTool(ToolSingleton, QMainWindow):
             active = self._audit_timer.isActive()
             self.mark_action.setEnabled(active)
             source = "记录中  ﹀" if active else "上场日志  ﹀"
-            tip = "查看本机实测摘要或按 Ctrl+M 标记此刻。日志不含观众原始标识、昵称或弹幕正文。"
+            tip = f"查看本机实测摘要或按 {self._mark_hint} 标记此刻。日志不含观众原始标识、昵称或弹幕正文。"
             if self.audit and self.audit.error:
                 source = "写入失败  ﹀"
                 tip = f"实测日志写入失败（{self.audit.error}），请检查日志目录和剩余空间。"

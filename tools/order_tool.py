@@ -25,14 +25,14 @@ from util.paths import log_dir
 def _style():
     c = theme.get()
     return f"""
-    QWidget {{ color: {c['text']}; font: 14px "Microsoft YaHei UI"; }}
+    QWidget {{ color: {c['text']}; font: 14px "{theme.UI_FONT}"; }}
     #desk, QDialog {{ background: {c['bg']}; }}
     #hero, #ledger {{ background: {c['card']}; border-radius: 12px; }}
     QLabel {{ background: transparent; border: none; }}
     #muted {{ font-size: 12px; color: {c['text_muted']}; }}
     #live {{ font-size: 14px; font-weight: 600; color: {c['active_line']}; }}
     #strong {{ font-size: 15px; font-weight: 600; }}
-    #guess {{ font: 600 28px "Microsoft YaHei UI"; }}
+    #guess {{ font: 600 28px "{theme.UI_FONT}"; }}
     #warning {{ color: {c['close_hover']}; font-size: 13px; }}
     QPushButton {{ padding: 6px 11px; border: 1px solid {c['border']}; color: {c['text']};
                   border-radius: 7px; background: {c['card']}; font-size: 13px; }}
@@ -213,7 +213,7 @@ class OrderTool(ToolSingleton, QMainWindow):
         box.addWidget(self.stats)
         self.status = _stretch()
         self.back = button("撤销", self.undo)
-        self.back.setToolTip("撤销最后一次核对  Ctrl+Z")
+        self.back.setToolTip("撤销最后一次核对  " + QKeySequence(QKeySequence.Undo).toString(QKeySequence.NativeText))
         self.history = button("复盘", self.review_history)
         _row(box, (self.status, 1), self.back, self.history)
 

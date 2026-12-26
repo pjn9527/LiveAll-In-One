@@ -18,10 +18,10 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget,
     QHBoxLayout, QVBoxLayout, QStackedWidget,
     QLabel, QPushButton, QFrame, QSizePolicy, QScrollArea,
-    QGraphicsDropShadowEffect, QSystemTrayIcon, QMenu,
+    QGraphicsDropShadowEffect, QSystemTrayIcon, QMenu, QMenuBar,
 )
 from PySide6.QtCore  import Qt, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui   import QColor, QIcon, QPixmap, QPainter, QFont
+from PySide6.QtGui   import QAction, QColor, QIcon, QPixmap, QPainter, QFont, QKeySequence
 
 from pages import get_pages, BasePage
 
@@ -485,13 +485,18 @@ class MainPage(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("LiveAIO")
-        self.setMinimumSize(900 + WIN_SHADOW_MARGIN * 2,
-                            600 + WIN_SHADOW_MARGIN * 2)
-        self.resize(1200 + WIN_SHADOW_MARGIN * 2,
-                    750  + WIN_SHADOW_MARGIN * 2)
-
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self._quitting = False
+        self._native_frame = sys.platform == "darwin"
+        if self._native_frame:
+            # 为系统标题栏、菜单栏和 Dock 留出空间。
+            available = self.screen().availableGeometry()
+            self.setMinimumSize(900, 600)
+            self.resize(min(1200, available.width()), min(750, available.height() - 45))
+        else:
+            self.setMinimumSize(900 + WIN_SHADOW_MARGIN * 2, 600 + WIN_SHADOW_MARGIN * 2)
+            self.resize(1200 + WIN_SHADOW_MARGIN * 2, 750 + WIN_SHADOW_MARGIN * 2)
+            self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+            self.setAttribute(Qt.WA_TranslucentBackground)
 
         self._metas = get_pages()
         self._pages: list[BasePage] = [m.cls() for m in self._metas]
@@ -507,6 +512,8 @@ class MainPage(QMainWindow):
         self.setStyleSheet(build_qss())
         _theme.on_change(lambda _: self.setStyleSheet(build_qss()))
         self._setup_tray()
+        if self._native_frame:
+            self._setup_mac_menu()
         self.apply_minimize_to_tray_setting(bool(_cfg.get("minimize_to_tray", True)))
 
     def _build_ui(self, settings_cls):
@@ -515,21 +522,20 @@ class MainPage(QMainWindow):
         self.setCentralWidget(root)
 
         root_lay = QVBoxLayout(root)
-        root_lay.setContentsMargins(
-            WIN_SHADOW_MARGIN, WIN_SHADOW_MARGIN,
-            WIN_SHADOW_MARGIN, WIN_SHADOW_MARGIN,
-        )
+        margin = 0 if self._native_frame else WIN_SHADOW_MARGIN
+        root_lay.setContentsMargins(margin, margin, margin, margin)
 
         # 窗口主卡片（实际可见的圆角窗口）
         self._card = QFrame()
         self._card.setObjectName("WindowCard")
 
         # 投影效果
-        shadow = QGraphicsDropShadowEffect()
-        shadow.setBlurRadius(32)
-        shadow.setOffset(0, 4)
-        shadow.setColor(QColor(0, 0, 0, 55))
-        self._card.setGraphicsEffect(shadow)
+        if not self._native_frame:
+            shadow = QGraphicsDropShadowEffect()
+            shadow.setBlurRadius(32)
+            shadow.setOffset(0, 4)
+            shadow.setColor(QColor(0, 0, 0, 55))
+            self._card.setGraphicsEffect(shadow)
 
         root_lay.addWidget(self._card)
 
@@ -539,8 +545,9 @@ class MainPage(QMainWindow):
         card_lay.setSpacing(0)
 
         # 标题栏
-        self._title_bar = TitleBar()
-        card_lay.addWidget(self._title_bar)
+        if not self._native_frame:
+            self._title_bar = TitleBar()
+            card_lay.addWidget(self._title_bar)
 
         # 主体（侧边栏 + 内容区）
         body = QWidget()
@@ -596,6 +603,29 @@ class MainPage(QMainWindow):
                 return page
         return None
 
+    def _setup_mac_menu(self):
+        # 无父窗口的菜单栏由所有工具窗共用，主窗隐藏后依然可以恢复或退出。
+        self._mac_menu = QMenuBar()
+        menu = self._mac_menu.addMenu("窗口")
+        menu.addAction("显示主窗口", self._restore_from_tray)
+        minimize = menu.addAction("最小化", lambda: self._active_window().showMinimized())
+        minimize.setShortcut(QKeySequence("Ctrl+M"))
+        close = menu.addAction("关闭窗口", lambda: self._active_window().close())
+        close.setShortcut(QKeySequence.Close)
+        settings = menu.addAction("设置…", self._open_settings)
+        settings.setMenuRole(QAction.PreferencesRole)
+        settings.setShortcut(QKeySequence.Preferences)
+        quit_action = menu.addAction("退出 LiveAIO", self._quit_application)
+        quit_action.setMenuRole(QAction.QuitRole)
+        quit_action.setShortcut(QKeySequence.Quit)
+
+    def _active_window(self):
+        return QApplication.activeWindow() or self
+
+    def _open_settings(self):
+        self._restore_from_tray()
+        self._navigate_settings()
+
     def _setup_tray(self):
         """创建系统托盘图标与右键菜单。"""
         size = 32
@@ -617,7 +647,8 @@ class MainPage(QMainWindow):
         self._tray = QSystemTrayIcon(QIcon(pix), self)
         self._tray.setToolTip("LiveAIO")
 
-        menu = QMenu()
+        # QSystemTrayIcon 不持有菜单的所有权。
+        menu = QMenu(self)
         show_action = menu.addAction("显示主窗口")
         menu.addSeparator()
         quit_action = menu.addAction("退出")
@@ -638,6 +669,7 @@ class MainPage(QMainWindow):
         self.raise_()
 
     def apply_minimize_to_tray_setting(self, enabled: bool) -> None:
+        enabled = enabled and QSystemTrayIcon.isSystemTrayAvailable()
         app = QApplication.instance()
         if app is not None:
             app.setQuitOnLastWindowClosed(not enabled)
@@ -650,6 +682,9 @@ class MainPage(QMainWindow):
 
     def _quit_application(self):
         """完全退出：关闭所有工具窗并结束主进程。"""
+        if self._quitting:
+            return
+        self._quitting = True
         if hasattr(self, "_tray"):
             self._tray.hide()
         from tools.tool_common import shutdown_all_tools
@@ -658,18 +693,22 @@ class MainPage(QMainWindow):
 
     def closeEvent(self, event):
         """关闭按钮：开启托盘模式时仅隐藏主窗口，工具窗继续独立运行。"""
-        if _cfg.get("minimize_to_tray", True):
+        if self._quitting:
+            event.accept()
+            return
+        if _cfg.get("minimize_to_tray", True) and QSystemTrayIcon.isSystemTrayAvailable():
             event.ignore()
             self.hide()
             if hasattr(self, "_tray"):
                 if not self._tray.isVisible():
                     self._tray.show()
-                self._tray.showMessage(
-                    "LiveAIO",
-                    "程序已缩小到托盘，右键图标可退出",
-                    QSystemTrayIcon.Information,
-                    2000,
-                )
+                if not self._native_frame:
+                    self._tray.showMessage(
+                        "LiveAIO",
+                        "程序已缩小到托盘，右键图标可退出",
+                        QSystemTrayIcon.Information,
+                        2000,
+                    )
         else:
             event.accept()
             self._quit_application()

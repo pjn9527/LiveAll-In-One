@@ -1,4 +1,4 @@
-"""Windows 看播版入口。仅启动普通权限的桌面界面，不自动连接直播间。"""
+"""Windows / macOS 看播版入口。仅启动普通权限的桌面界面，不自动连接直播间。"""
 import asyncio
 import json
 import os
@@ -7,7 +7,7 @@ import shutil
 import sys
 import traceback
 
-from util.paths import app_root, resource_root, use_viewer_home
+from util.paths import app_root, default_viewer_home, resource_root, use_viewer_home
 
 
 def prepare(home):
@@ -24,12 +24,13 @@ def prepare(home):
             temp.unlink()  # 另一个实例已经完成初次初始化
 
 
-async def _check_edge():
+async def _check_browser(channel):
     from playwright.async_api import async_playwright
     from listener.like_session import _PAGE_LIKE
     from listener.reply_session import _PREPARE_REPLY
+    from util.playwright_bootstrap import launch_system_browser
     async with async_playwright() as driver:
-        browser = await driver.chromium.launch(channel="msedge", headless=True)
+        browser, actual = await launch_system_browser(driver, channel=channel, headless=True)
         try:
             context = await browser.new_context(offline=True)
             page = await context.new_page()
@@ -143,7 +144,7 @@ async def _check_edge():
             assert "不符" in await page.evaluate(_PREPARE_REPLY, gift)
             assert await page.evaluate("window.wrong") == 0
             assert await page.locator("#chatInput [contenteditable=true]").inner_text() == ""
-            return browser.version
+            return actual, browser.version
         finally:
             await browser.close()
 
@@ -174,7 +175,7 @@ def _check_memo(page, qt):
     tab.clear_all()
 
 
-def _check(report):
+def _check(report, browser_mode="auto"):
     from PySide6.QtCore import QTimer, Qt
     from app_main import App, _load_app_icon, _warmup_background
     from gift.gift_info import all_gifts
@@ -348,7 +349,11 @@ def _check(report):
             card.reply_edit.setText("第一条草稿")
             card.reply_cancel.click()
             assert card.edit.text() == "私下批注" and not notes.book.queue.pending
-            report["edge_offline"] = asyncio.run(_check_edge())
+            channels = ("msedge", "chrome") if browser_mode == "both" else (browser_mode,)
+            for channel in channels:
+                actual, version = asyncio.run(_check_browser(channel))
+                assert channel == "auto" or actual == channel
+                report["edge_offline" if actual == "msedge" else "chrome_offline"] = version
             report["reply_draft_offline"] = "ok"
             report["likes_offline"] = "ok"
             report["ok"] = True
@@ -378,18 +383,20 @@ def main():
             notes.setWindowTitle("弹幕便签 · 手动排队预览 · LiveAIO")
             notes.show()
             return app.exec()
-    if sys.argv[1:] == ["--self-test"]:
+    if sys.argv[1:2] == ["--self-test"]:
+        if len(sys.argv) > 3 or (len(sys.argv) == 3 and sys.argv[2] not in ("auto", "msedge", "chrome", "both")):
+            return 2
         home = Path.cwd() / f"LiveAIO-check-{os.getpid()}"
         home.mkdir()
         report = {"ok": False}
         try:
             prepare(home)
-            _check(report)
+            _check(report, sys.argv[2] if len(sys.argv) == 3 else "auto")
         except Exception:
             report["error"] = traceback.format_exc()
         (home / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         return 0 if report["ok"] else 1
-    prepare(Path(os.environ["LOCALAPPDATA"]) / "LiveAIO" / "Viewer")
+    prepare(default_viewer_home())
     from app_main import run_app
     return run_app()
 

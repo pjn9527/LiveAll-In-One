@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from playwright.async_api import async_playwright
 
-from util.playwright_bootstrap import launch_chromium
+from util.playwright_bootstrap import launch_chromium, legacy_browser_options
 from util.log_util import get_listener_logger, make_msg_logger, on_connect_success
 from listener.star_guard import notice as guard_notice
 from util.viewer_identity import viewer_key
@@ -342,11 +342,7 @@ async def _run(
             else _ENTER_TIMEOUT
         )
         ctx_kwargs: dict = {
-            "user_agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/136.0.0.0 Safari/537.36"
-            ),
+            **legacy_browser_options(),
             "viewport": {"width": 1920, "height": 1080},
         }
         if state_file and os.path.isfile(state_file):

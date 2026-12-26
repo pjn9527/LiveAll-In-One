@@ -13,7 +13,7 @@ from tools.tool_common import ToolSingleton
 from util import theme
 
 
-@register_tool(name="气氛组", desc="自动点赞 · 仅当前 Edge 直播间，手动开始，可设次数上限和间隔", icon="♡", order=2)
+@register_tool(name="气氛组", desc="自动点赞 · 仅当前直播间，手动开始，可设次数上限和间隔", icon="♡", order=2)
 class LikeTool(ToolSingleton, QMainWindow):
     def __init__(self, parent=None):
         if not self.guard_init(self):
@@ -127,7 +127,7 @@ class LikeTool(ToolSingleton, QMainWindow):
     def refresh(self):
         state = likes.status()
         self._visible_room = self.room if self.room == state.room else ""
-        self.target.setText(f"当前房间  {self.room}" if self._visible_room else "请从「跟随 Edge 看播」进入直播间")
+        self.target.setText(f"当前房间  {self.room}" if self._visible_room else "请从「跟随浏览器看播」进入直播间")
         valid = self.low.value() <= self.high.value()
         self.start_btn.setEnabled(bool(self._visible_room and valid and not state.running))
         self.stop_btn.setEnabled(state.running)

@@ -11,6 +11,7 @@ from PySide6.QtCore import Qt, QTimer, QThread, Signal
 import util.theme as _theme
 import config as _cfg
 from util.features import picker_routes, route3_enabled
+from util.playwright_bootstrap import BROWSER_NAMES, automatic_browser_hint, system_channels
 from util.log_util import get_tagged_logger
 from pages import BasePage, register
 from pages.account import AccountControls
@@ -150,9 +151,9 @@ def _refresh_companion_path_btn(btn: QPushButton, in_registry: bool) -> None:
 
 _ROUTE_META = {
     "edge": {
-        "title": "跟随 Edge 看播",
+        "title": "跟随浏览器看播",
         "badge": "自动识别",
-        "desc": "在助手打开的 Edge 里看直播，进房或换房时自动跟随当前标签页。",
+        "desc": "用助手打开的 Edge 或 Chrome 看直播，自动跟随当前标签页。",
     },
     "1": {
         "title": "线路一",
@@ -343,18 +344,19 @@ class _RoutePickerPage(QWidget):
 # ─────────────────────────────────────────────
 # 子页面：线路一 / 二（网页登录流程）
 # ─────────────────────────────────────────────
-class _EdgeFollowPage(QWidget, ConnPageMixin):
+class _BrowserFollowPage(QWidget, ConnPageMixin):
     def __init__(self, home):
         super().__init__()
         self._home = home
         self.room = ""
+        self._browser_name = ""
         self._btn_state = _Btn.IDLE
         self._was_connecting = False
         self._preempted = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 24, 32, 32)
         layout.setSpacing(16)
-        title = QLabel("跟随 Edge 看播")
+        title = QLabel(_ROUTE_META["edge"]["title"])
         title.setObjectName("PageTitle")
         layout.addWidget(title)
 
@@ -381,6 +383,23 @@ class _EdgeFollowPage(QWidget, ConnPageMixin):
         layout.addStretch()
         self.set_conn_state(_Btn.IDLE)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._btn_state == _Btn.IDLE:
+            self._show_preference()
+
+    def _show_preference(self):
+        pref = {"auto": automatic_browser_hint(),
+                "msedge": "使用 Microsoft Edge。", "chrome": "使用 Google Chrome。"}[_cfg.viewer_browser()]
+        self._conn_label.setText(f"{pref}可在「设置 → 系统 → 看播浏览器」更改。")
+
+    def set_browser(self, channel, fallback=False):
+        self._browser_name = BROWSER_NAMES[channel]
+        if fallback:
+            first = BROWSER_NAMES[system_channels()[0]]
+            self._home.toast.show_msg(f"{first} 未能启动，已打开 {self._browser_name}")
+        self.set_room(self.room)
+
     def _toggle(self):
         if self._btn_state in (_Btn.CONNECTING, _Btn.CONNECTED):
             self._conn_btn.setEnabled(False)
@@ -398,14 +417,15 @@ class _EdgeFollowPage(QWidget, ConnPageMixin):
     def set_conn_state(self, state):
         if state in (_Btn.IDLE, _Btn.ERROR):
             self.room = ""
+            self._browser_name = ""
             self.anchor_label.hide()
         self._btn_state = state
         self._conn_btn.setEnabled(True)
         self._conn_label.show()
         if state == _Btn.IDLE:
-            self._conn_label.setText("打开看播窗口后，在 Edge 中选择一个直播间。")
+            self._show_preference()
         elif state == _Btn.CONNECTING:
-            self._conn_label.setText("正在打开 Edge…")
+            self._conn_label.setText("正在打开看播窗口…")
         self.refresh_theme()
 
     def set_room(self, room):
@@ -413,7 +433,8 @@ class _EdgeFollowPage(QWidget, ConnPageMixin):
             self.anchor_label.hide()
         self.room = room
         self.set_conn_state(_Btn.CONNECTED if room else _Btn.CONNECTING)
-        self._conn_label.setText(f"已识别直播间 {room}" if room else "等待在 Edge 中进入直播间…")
+        prefix = f"{self._browser_name} · " if self._browser_name else ""
+        self._conn_label.setText(prefix + (f"已识别直播间 {room}" if room else "请在看播窗口中进入直播间。"))
 
     def show_error(self, message):
         self.set_conn_state(_Btn.ERROR)
@@ -421,7 +442,7 @@ class _EdgeFollowPage(QWidget, ConnPageMixin):
 
     def refresh_theme(self):
         running = self._btn_state in (_Btn.CONNECTING, _Btn.CONNECTED)
-        self._conn_btn.setText("停止跟随并关闭窗口" if running else "打开 Edge 看播")
+        self._conn_btn.setText("停止跟随并关闭窗口" if running else "打开看播窗口")
         self._conn_btn.setStyleSheet(_theme.qss_danger(h=42) if running else _theme.qss_outlined(h=42))
         self._back_btn.setStyleSheet(_theme.qss_back())
         self._account.refresh()
@@ -1431,7 +1452,7 @@ class HomePage(BasePage):
         self._picker = _RoutePickerPage(self._on_route_picked)
         self._stack.addWidget(self._picker)  # 0
 
-        self.follow_page = _EdgeFollowPage(self)
+        self.follow_page = _BrowserFollowPage(self)
         self._web_pages = {"edge": self.follow_page}
         self._idx_route["edge"] = self._stack.addWidget(self.follow_page)
         for route in ("1", "2"):

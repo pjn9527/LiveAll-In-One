@@ -3,6 +3,10 @@ theme.py — 全局色彩方案（4 套主题，config 键 theme）
 """
 from __future__ import annotations
 
+import sys
+
+UI_FONT = "PingFang SC" if sys.platform == "darwin" else "Microsoft YaHei UI"
+
 THEMES: dict[str, dict] = {
 
     "拿铁奶咖": {

@@ -1,4 +1,4 @@
-"""跟随助手自己打开的 Edge 窗口及其中当前可见的直播标签页。"""
+"""跟随助手打开的 Edge 或 Chrome 窗口中的当前直播标签页。"""
 import asyncio
 import re
 from dataclasses import replace
@@ -11,7 +11,7 @@ from listener.LiveProtobuf import try_parse_viewer_frame as try_parse_frame
 from listener.like_session import likes
 from listener.reply_session import replies
 from util.models import ControlMessage, CONTROL_STATUS_FINISH
-from util.playwright_bootstrap import close_playwright
+from util.playwright_bootstrap import close_playwright, launch_system_browser
 from util.room_enter import enter_request_room, parse_room_enter_payload, rendered_room_from_page
 
 
@@ -176,7 +176,7 @@ class FollowedTabs:
     async def _visibility(self, page):
         try:
             if page not in self.focus_sessions:
-                # Playwright 默认给每个标签模拟焦点。恢复 Edge 原生焦点才能区分前后台。
+                # Playwright 默认给每个标签模拟焦点。恢复浏览器原生焦点才能区分前后台。
                 session = await page.context.new_cdp_session(page)
                 await session.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
                 if page not in self.rooms:
@@ -201,18 +201,17 @@ class FollowedTabs:
             self._sync_room(selected)
 
 
-async def follow_rooms(state_file, on_room, on_message, *, initial_room=""):
+async def follow_rooms(state_file, on_room, on_message, *, initial_room="", channel="auto", on_browser=None):
     driver = await async_playwright().start()
     browser = context = None
     try:
-        try:
-            browser = await driver.chromium.launch(channel="msedge", headless=False)
-        except Error as exc:
-            raise RuntimeError("无法打开 Microsoft Edge，请检查 Edge 是否可用后重试。") from exc
+        browser, actual = await launch_system_browser(driver, channel=channel)
         options = {"no_viewport": True}
         if state_file and Path(state_file).is_file():
             options["storage_state"] = state_file
         context = await browser.new_context(**options)
+        if on_browser:
+            on_browser(actual)
         tabs = FollowedTabs(on_room, on_message, likes, replies)
         context.on("page", tabs.attach)
         page = await context.new_page()

@@ -2,6 +2,7 @@
 from html import escape
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal, QTimer
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
@@ -80,7 +81,9 @@ class QueuePanel(QFrame):
             b.setObjectName("tab")
             heading.addWidget(b)
         self._layout.addLayout(heading)
-        self.manual = _action("＋  手动添加", lambda: self.open_manual(), "手动添加节目 (Ctrl+N)")
+        self.manual_key = QKeySequence(QKeySequence.New)
+        self._manual_hint = self.manual_key.toString(QKeySequence.NativeText)
+        self.manual = _action("＋  手动添加", lambda: self.open_manual(), f"手动添加节目 ({self._manual_hint})")
         self.manual.setObjectName("manual")
         self._layout.addWidget(self.manual)
         self.scroll = QScrollArea()
@@ -308,7 +311,7 @@ class QueuePanel(QFrame):
         self.ghost.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.ghost.setTextFormat(Qt.PlainText)
         self.ghost.setStyleSheet(f"background:{paper}; color:{ink}; border:1px solid {accent};"
-                                 "border-radius:8px; padding:8px 12px; font:14px 'Microsoft YaHei UI';")
+                                 f"border-radius:8px; padding:8px 12px; font:14px '{theme.UI_FONT}';")
         elide = self.ghost.fontMetrics().elidedText
         self.ghost.setText(elide(self.viewer_name(self._note), Qt.ElideRight, 214) + "\n"
                            + elide(self._title.replace("\n", " "), Qt.ElideRight, 214))
@@ -348,7 +351,7 @@ class QueuePanel(QFrame):
         self._set_hint(False, "拖到节目之间插入，或拖到这里排到队尾" if self.dragging else self.drop_text())
 
     def drop_text(self):
-        return "拖动序号调位  ·  Ctrl+N 添加节目" if self.manual_only else _DROP_TIP
+        return f"拖动序号调位  ·  {self._manual_hint} 添加节目" if self.manual_only else _DROP_TIP
 
     def _set_hint(self, active, text):
         if self.drop_tip.property("active") != active:
@@ -496,7 +499,7 @@ class QueuePanel(QFrame):
         if not entries:
             empty = _label("还没有演完的节目" if done else
                            "点击上方「手动添加」开始排队\n只填节目或观众即可" if self.manual_only else
-                           "拖入弹幕或手动添加节目\nCtrl+N 快速排队", "hint")
+                           f"拖入弹幕或手动添加节目\n{self._manual_hint} 快速排队", "hint")
             empty.setAlignment(Qt.AlignCenter)
             layout.addStretch()
             layout.addWidget(empty)

@@ -8,10 +8,21 @@ from pathlib import Path
 _viewer_home: Path | None = None
 
 
+def default_viewer_home() -> Path:
+    """桌面看播版的可写目录，独立于应用包和启动时的工作目录。"""
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    elif sys.platform == "win32":
+        base = Path(os.environ["LOCALAPPDATA"])
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "LiveAIO" / "Viewer"
+
+
 def use_viewer_home(folder: Path) -> None:
     """单文件看播版把可写数据放在当前用户目录，独立于解包路径。"""
     global _viewer_home
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     _viewer_home = folder
 
 

@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt
 
 from pages import BasePage, BaseSetting
 from pages.account import AccountControls
+from util.playwright_bootstrap import automatic_browser_hint
 from util.widgets import ThemedComboBox, ThemedToggle
 
 
@@ -49,6 +50,7 @@ def build_setting_qss() -> str:
 #SettingCard     {{ background: {C["card"]}; border-radius: 10px;
                     border: 1px solid {C["border"]}; }}
 #SettingCardTitle   {{ font-size: 13px; font-weight: 600; color: {C["text_muted"]}; }}
+#SettingHint        {{ font-size: 13px; color: {C["text_muted"]}; background: transparent; }}
 #SettingPageTitle   {{ font-size: 20px; font-weight: 600; color: {C["text"]}; }}
 QScrollBar:vertical {{ background: transparent; width: 4px; }}
 QScrollBar::handle:vertical {{ background: {C["border"]}; border-radius: 2px; min-height: 20px; }}
@@ -81,6 +83,7 @@ class SettingNavBtn(QPushButton):
 class SystemSettings(BaseSetting):
     name  = "系统"
     order = 0
+    BROWSERS = {"自动": "auto", "Microsoft Edge": "msedge", "Google Chrome": "chrome"}
 
     def __init__(self):
         super().__init__()
@@ -91,6 +94,24 @@ class SystemSettings(BaseSetting):
         t = QLabel("系统")
         t.setObjectName("SettingPageTitle")
         lay.addWidget(t)
+
+        browser_card, browser_layout = self.build_section("看播浏览器")
+        browser_row = QHBoxLayout()
+        browser_row.setSpacing(12)
+        self._browser_hint = QLabel()
+        self._browser_hint.setObjectName("SettingHint")
+        self._browser_hint.setWordWrap(True)
+        browser_row.addWidget(self._browser_hint, 1)
+        self._browser = ThemedComboBox()
+        self._browser.setAccessibleName("看播浏览器")
+        self._browser.addItems(list(self.BROWSERS))
+        self._browser.setFixedHeight(34)
+        self._browser.setMinimumWidth(160)
+        self._show_browser_preference()
+        self._browser.currentTextChanged.connect(self._save_browser_preference)
+        browser_row.addWidget(self._browser)
+        browser_layout.addLayout(browser_row)
+        lay.addWidget(browser_card)
 
         card, inner = self.build_section("颜色主题")
 
@@ -117,7 +138,7 @@ class SystemSettings(BaseSetting):
 
         row2 = QHBoxLayout()
         row2.setSpacing(12)
-        lbl2 = QLabel("关闭时缩小到托盘")
+        lbl2 = QLabel("关闭主窗口后保留菜单栏图标" if sys.platform == "darwin" else "关闭时缩小到托盘")
         lbl2.setStyleSheet("background: transparent; font-size: 14px;")
         row2.addWidget(lbl2)
         row2.addStretch()
@@ -130,6 +151,25 @@ class SystemSettings(BaseSetting):
         lay.addWidget(card2)
 
         lay.addStretch()
+
+    def _show_browser_preference(self, requested=None):
+        channel = _cfg.viewer_browser()
+        label = next(name for name, value in self.BROWSERS.items() if value == channel)
+        self._browser.setCurrentText(label)
+        if requested is not None and requested != channel:
+            hint = "未能保存选择，请检查配置目录的写入权限。"
+        elif channel == "auto":
+            hint = automatic_browser_hint()
+        else:
+            hint = f"只使用 {label}，不会自动切换。"
+        self._browser_hint.setText(
+            f"适用于助手登录、跟随看播和线路一、二。下次打开窗口时生效。\n{hint}"
+        )
+
+    def _save_browser_preference(self, label):
+        channel = self.BROWSERS[label]
+        _cfg.set("viewer_browser", channel)
+        self._show_browser_preference(channel)
 
     def _on_tray_setting_changed(self, enabled: bool) -> None:
         root = self.window()

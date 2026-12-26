@@ -305,7 +305,9 @@ class SharedStreamTests(unittest.TestCase):
 
         sessions = []
 
-        async def watch(state_file, on_room, on_message):
+        async def watch(state_file, on_room, on_message, **kwargs):
+            self.assertEqual(kwargs["channel"], "auto")
+            kwargs["on_browser"]("chrome")
             sessions.append(1)
             on_room("123")
             await asyncio.Event().wait()

@@ -121,8 +121,10 @@ class AccountTests(unittest.TestCase):
         from pages.home_page import HomePage
         from pages.settings_page import AccountSettings
 
-        async def watch(state_file, on_room, on_message):
+        async def watch(state_file, on_room, on_message, *, channel, on_browser, initial_room):
             self.assertEqual(Path(state_file), saved)
+            self.assertEqual((channel, initial_room), ("chrome", ""))
+            on_browser("chrome")
             on_room("123")
             on_message(RoomEnterStatusMessage(web_room_id="123", anchor=RoomAnchor("测试主播", "42", "fixture")))
             await asyncio.Event().wait()
@@ -138,7 +140,7 @@ class AccountTests(unittest.TestCase):
             saved = Path(directory) / "state.json"
             saved.write_text(json.dumps({"cookies": [{"name": "sessionid", "value": "fixture", "expires": -1}]}))
             config = Path(directory) / "config.json"
-            config.write_text('{"route3_enabled":false,"minimize_to_tray":false}')
+            config.write_text('{"route3_enabled":false,"minimize_to_tray":false,"viewer_browser":"chrome"}')
             with (
                 patch("config._FILE", str(config)),
                 patch("pages.account.state_file", return_value=saved),
@@ -150,8 +152,10 @@ class AccountTests(unittest.TestCase):
                 try:
                     home = app._win.get_page(HomePage)
                     home._enter_route("edge")
+                    self.assertIn("Chrome", home.follow_page._conn_label.text())
                     home.follow_page._conn_btn.click()
                     wait_for(lambda: "123" in home.follow_page._conn_label.text())
+                    self.assertIn("Chrome", home.follow_page._conn_label.text())
                     wait_for(lambda: "测试主播" in home.follow_page.anchor_label.text())
                     self.assertIn("抖音号 fixture", home.follow_page.anchor_label.text())
                     self.assertFalse(home.follow_page.anchor_label.isHidden())
@@ -173,7 +177,7 @@ class AccountTests(unittest.TestCase):
                     self.assertFalse(saved.exists())
                     self.assertTrue(all("未登录" in c.status.text() for c in controls))
                     self.assertTrue(all(c.logout_btn.isHidden() for c in controls))
-                    self.assertEqual(home.follow_page._conn_btn.text(), "打开 Edge 看播")
+                    self.assertEqual(home.follow_page._conn_btn.text(), "打开看播窗口")
                     self.assertTrue(home.follow_page.anchor_label.isHidden())
                     app._account.logout()  # 已退出时可重复操作
                     async def sign_in_again(path):

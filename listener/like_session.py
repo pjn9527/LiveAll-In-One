@@ -1,4 +1,4 @@
-"""助手打开的 Edge 窗口内，仅由用户在当前房间启动的一次操作。"""
+"""助手打开的看播窗口内，仅由用户在当前房间启动的一次操作。"""
 import asyncio
 import random
 import time
@@ -58,7 +58,7 @@ class LikeStatus:
     sent: int = 0
     running: bool = False
     due: float = 0
-    message: str = "等待 Edge 看播"
+    message: str = "等待进入直播间"
 
 
 class LikeSession:
@@ -79,7 +79,7 @@ class LikeSession:
                 return
             self._run += 1
             self._visit = visit
-            reason = "已切换页面，本次已停止" if self._status.running else "等待手动开始" if room else "等待 Edge 看播"
+            reason = "已切换页面，本次已停止" if self._status.running else "等待手动开始" if room else "等待进入直播间"
             self._status = replace(self._status, room=room, running=False, due=0, message=reason)
 
     def start(self, room, limit, slow, high, mode="button"):

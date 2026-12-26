@@ -1,0 +1,4 @@
+# Python 3.12, desktop viewer only. No Windows proxy or capture drivers.
+PySide6-Essentials==6.12.1
+playwright==1.65.3
+protobuf==7.36.2

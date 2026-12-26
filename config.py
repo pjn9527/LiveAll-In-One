@@ -27,6 +27,12 @@ def get(key: str, default=None):
     return _read().get(key, default)
 
 
+def viewer_browser() -> str:
+    """缺少偏好或值不受支持时，按平台自动选择。"""
+    value = get("viewer_browser")
+    return value if value in ("msedge", "chrome") else "auto"
+
+
 def set(key: str, value):
     try:
         cfg = _read()

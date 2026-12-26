@@ -32,7 +32,7 @@ def colors(index):
 
 
 def _font(size, bold=False):
-    f = QFont("Microsoft YaHei UI")
+    f = QFont(theme.UI_FONT)
     f.setPixelSize(size)
     f.setWeight(QFont.DemiBold if bold else QFont.Normal)
     return f

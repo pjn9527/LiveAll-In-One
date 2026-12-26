@@ -13,6 +13,7 @@ from util.overlay_capture import prepare_app_alpha_format
 from util.log_util import ensure_console_logging, ensure_startup_log, get_tagged_logger
 from util.models import GiftMessage, GiftProgressMessage, RoomEnterStatusMessage
 from util.paths import app_root, resource_root, state_file as default_state_file, viewer_only
+from util.playwright_bootstrap import system_channels
 from util.room_anchors import record_anchor
 
 APP_NAME = "LiveAIO"
@@ -62,6 +63,7 @@ class ListenerThread(QThread):
     message_received = Signal(object)
     status_changed = Signal(bool)
     room_changed = Signal(str)
+    browser_opened = Signal(str)
     anchor_changed = Signal(str, object)
 
     def __init__(
@@ -72,6 +74,7 @@ class ListenerThread(QThread):
         headless: bool = True,
         debug: bool = False,
         force_system: bool = False,
+        browser_channel: str = "auto",
     ):
         super().__init__()
         self._live_id = live_id
@@ -79,7 +82,8 @@ class ListenerThread(QThread):
         self._state_file = state_file or str(default_state_file())
         self._headless = headless
         self._debug = debug
-        self._force_system = force_system
+        self._browser_channel = browser_channel
+        self._force_system = force_system or browser_channel in ("msedge", "chrome")
         self._loop: asyncio.AbstractEventLoop | None = None
         self._viewer_task: asyncio.Task | None = None
         self.error = ""
@@ -173,8 +177,11 @@ class ListenerThread(QThread):
             from listener.edge_viewer import follow_rooms
             self._viewer_task = asyncio.current_task()
             if not self.isInterruptionRequested():
-                opts = {"initial_room": self._live_id} if self._live_id else {}
-                await follow_rooms(self._state_file, self._follow_room, self._on_message, **opts)
+                await follow_rooms(
+                    self._state_file, self._follow_room, self._on_message,
+                    initial_room=self._live_id, channel=self._browser_channel,
+                    on_browser=self.browser_opened.emit,
+                )
             return
         if self._route == "4":
             from listener.listener4 import start_listener
@@ -202,6 +209,7 @@ class ListenerThread(QThread):
             debug=self._debug,
             on_status=lambda c: self.status_changed.emit(c),
             force_system=self._force_system,
+            browser_channel=self._browser_channel,
         )
 
     def stop(self):
@@ -311,15 +319,17 @@ class App(QObject):
         self._pending_connect = None
 
         import config as _cfg
-        force_system = bool(_cfg.get("use_system_browser", False))
+        force_system = viewer_only() or bool(_cfg.get("use_system_browser", False))
         self._stopping = False
-        self._thread = ListenerThread(live_id, route=route, force_system=force_system)
+        self._thread = ListenerThread(live_id, route=route, force_system=force_system,
+                                      browser_channel=_cfg.viewer_browser())
         self._thread.message_received.connect(self._on_stream_message)
         self._set_tool_room(live_id if route in ("1", "2") else "")
         self._thread.anchor_changed.connect(self._on_anchor)
         self._thread.status_changed.connect(self.status_changed)
         self._account.set_viewer_open(route == "edge")
         if route == "edge":
+            self._thread.browser_opened.connect(self._on_browser_opened)
             self._thread.room_changed.connect(self._on_follow_room)
         self._thread.finished.connect(self._on_listener_finished)
         self._thread.start()
@@ -335,6 +345,13 @@ class App(QObject):
         if isinstance(msg, RoomEnterStatusMessage) and thread._route in ("3", "4"):
             self._set_tool_room(msg.web_room_id or msg.id_str)
         self.message_received.emit(msg)
+
+    def _on_browser_opened(self, channel: str) -> None:
+        thread = self.sender()
+        if thread is self._thread and thread is not None and not self._stopping:
+            from pages.home_page import HomePage
+            self._win.get_page(HomePage).follow_page.set_browser(
+                channel, fallback=channel != system_channels(thread._browser_channel)[0])
 
     def _on_follow_room(self, room: str) -> None:
         if self.sender() is self._thread and not self._stopping:
@@ -417,7 +434,7 @@ class App(QObject):
             self._stopping = True
             thread.stop()
             if not thread.wait(timeout_ms) and thread._route == "edge":
-                # Edge 和 Playwright 清理有各自的超时；持有线程直到窗口实际关闭。
+                # 浏览器和 Playwright 清理有各自的超时；持有线程直到窗口实际关闭。
                 thread.wait()
         self._thread = None
         self._stopping = False
@@ -449,7 +466,7 @@ def run_app() -> int:
     qInstallMessageHandler(_qt_msg_handler)
     logger.info("%s 启动", APP_NAME)
 
-    if not viewer_only():
+    if sys.platform == "win32" and not viewer_only():
         from util.browser_trim import trim_playwright_browsers
         trim_playwright_browsers(app_root() / "browsers")
 
@@ -467,6 +484,6 @@ def run_app() -> int:
                 from pages.home_page import HomePage
                 app._win.get_page(HomePage)._enter_route("edge")
                 QTimer.singleShot(0, lambda: app.connect(room, "edge"))
-    if not viewer_only():
+    if sys.platform == "win32" and not viewer_only():
         QTimer.singleShot(0, _defer_save_location)
     return app.run()
