@@ -23,6 +23,15 @@ class ViewerPlatformTests(unittest.TestCase):
             lipo.return_value = "x86_64\n"
             with self.assertRaisesRegex(RuntimeError, "node"):
                 build_viewer.verify_mac_libraries(app)
+            with self.assertRaisesRegex(RuntimeError, "node"):
+                build_viewer.verify_mac_libraries(app, {"arm64"})
+            lipo.return_value = "arm64\n"
+            build_viewer.verify_mac_libraries(app, {"arm64"})
+
+    def test_cross_build_requests_arm64_explicitly(self):
+        with patch.object(build_viewer, "sys", SimpleNamespace(platform="darwin", executable="python")):
+            args = build_viewer.build_command(Path("icon"), mac_target="arm64")
+            self.assertEqual(args[args.index("--target-arch") + 1], "arm64")
 
     def test_mac_architecture_check_accepts_universal_and_rejects_wrong_arch(self):
         executable = Path("LiveAIO.app/Contents/MacOS/LiveAIO")

@@ -36,7 +36,7 @@ def make_icon():
     return icon
 
 
-def build_command(icon, *, universal=False):
+def build_command(icon, *, mac_target=None):
     mac = sys.platform == "darwin"
     command = [
         sys.executable, "-B", "-m", "PyInstaller", "--onedir" if mac else "--onefile",
@@ -49,8 +49,8 @@ def build_command(icon, *, universal=False):
     ]
     if mac:
         command += ["--osx-bundle-identifier", "io.github.pjn9527.liveaio.viewer"]
-        if universal:
-            command += ["--target-arch", "universal2"]
+        if mac_target:
+            command += ["--target-arch", mac_target]
     for name in ("listener.listener3", "listener.listener4", "mitmproxy", "mitmproxy_rs", "pydivert"):
         command += ["--exclude-module", name]
     # 仅打包公开资源。禁止整体复制工程、配置、登录状态和历史日志。
@@ -69,13 +69,15 @@ def verify_mac_arch(executable, arch):
     print(f"{executable.name}: {', '.join(actual)}")
 
 
-def archive_mac(dist, *, universal=False):
+def archive_mac(dist, *, mac_target=None):
     """保留 .app 符号链接和执行权限，再从压缩包解出一份核对签名。"""
     app = dist / "LiveAIO.app"
     arch = platform.machine()
     if arch not in ("arm64", "x86_64"):
         raise RuntimeError(f"无法识别 Mac 架构 {arch}")
-    label = "universal2" if universal else arch
+    label = mac_target or arch
+    if label not in {"x86_64", "arm64", "universal2"}:
+        raise ValueError(label)
     archive = dist / f"LiveAIO-macOS-{label}.zip"
     with tempfile.TemporaryDirectory(dir=BUILD) as temp:
         root = Path(temp)
@@ -85,10 +87,11 @@ def archive_mac(dist, *, universal=False):
         restored = root / app.name
         subprocess.run(["codesign", "--verify", "--deep", "--strict", restored], check=True)
         executable = restored / "Contents" / "MacOS" / "LiveAIO"
-        verify_mac_arch(executable, arch)
-        if universal:
-            verify_mac_arch(executable, "arm64" if arch == "x86_64" else "x86_64")
-            verify_mac_libraries(restored)
+        required = {"arm64", "x86_64"} if label == "universal2" else {label}
+        for cpu in sorted(required):
+            verify_mac_arch(executable, cpu)
+        if mac_target:
+            verify_mac_libraries(restored, required)
         output.replace(archive)
     with archive.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -96,8 +99,8 @@ def archive_mac(dist, *, universal=False):
     return archive
 
 
-def verify_mac_libraries(app):
-    """检查解压后的实际二进制依赖，不能只有主程序包含两种架构。"""
+def verify_mac_libraries(app, required=frozenset({"arm64", "x86_64"})):
+    """确保解压后的每个原生依赖都支持目标架构。"""
     root = app / "Contents" / "Frameworks"
     node = root / "playwright" / "driver" / "node"
     if not os.access(node, os.X_OK):
@@ -111,12 +114,12 @@ def verify_mac_libraries(app):
         if magic not in {"cffaedfe", "feedfacf", "cafebabe", "cafebabf"}:
             continue
         archs = subprocess.check_output(["lipo", "-archs", path], text=True).split()
-        if not {"x86_64", "arm64"}.issubset(archs):
-            raise RuntimeError(f"依赖不支持双架构 {path.relative_to(app)} {archs}")
+        if not required.issubset(archs):
+            raise RuntimeError(f"依赖缺少目标架构 {path.relative_to(app)} {archs}")
         count += 1
     if not count:
         raise RuntimeError("未找到可验证的 Mac 依赖")
-    print(f"Verified {count} universal libraries and executables")
+    print(f"Verified {count} libraries and executables for {sorted(required)}")
 
 
 def main():

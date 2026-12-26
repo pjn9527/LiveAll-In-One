@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   mac:
-    if: ${{ !inputs.universal && !contains(github.event.head_commit.message, '[universal-only]') }}
+    if: ${{ !inputs.universal && !contains(github.event.head_commit.message, '[universal-only]') && !contains(github.event.head_commit.message, '[arm64-cross]') }}
     name: ${{ matrix.runner }} · ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     concurrency:
@@ -93,6 +93,33 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           path: build/viewer-dist/LiveAIO-macOS-universal2.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  arm64-cross:
+    if: contains(github.event.head_commit.message, '[arm64-cross]')
+    name: Apple Silicon · cross-build and inspect on Intel
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Prepare the build environment
+        run: |
+          python -m pip install --only-binary=:all: -r requirements-viewer.txt pyinstaller==6.22.3
+          python -B -m unittest discover -s tests -p test_viewer_platforms.py
+      - name: Verify extracted arm64 bundle, signature and every native dependency
+        run: |
+          python -B build_macos_universal.py --target-arch arm64
+          cat build/viewer-dist/LiveAIO-macOS-arm64.zip.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/viewer-dist/LiveAIO-macOS-arm64.zip
           archive: false
           if-no-files-found: error
           retention-days: 14

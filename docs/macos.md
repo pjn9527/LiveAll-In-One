@@ -5,7 +5,7 @@
 ## 安装与使用
 
 1. 在苹果菜单的「关于本机」查看芯片。Apple M 系列选 `LiveAIO-macOS-arm64.zip`，Intel 处理器选 `LiveAIO-macOS-x86_64.zip`。带 `universal2` 的通用包包含两种架构，文件更大。
-2. 登录 GitHub，打开 [Mac 构建记录](https://github.com/pjn9527/LiveAll-In-One/actions?query=branch%3Atest%2Fmacos-viewer)，选择成功的构建，在 **Artifacts** 下载对应的 ZIP。解压后将整个 `LiveAIO.app` 拖到「应用程序」。成品无需安装 Python。
+2. 打开 [GitHub Releases](https://github.com/pjn9527/LiveAll-In-One/releases)，在 **Assets** 下载对应的 ZIP。解压后将整个 `LiveAIO.app` 拖到「应用程序」。成品无需安装 Python。
 3. 打开 **工具 → 弹幕便签**，先用示例排一首曲子。正式看播时，点 **主页 → 跟随浏览器看播 → 打开看播窗口**，进入一个直播间。
 
 测试包采用本机临时签名，未做 Apple 开发者签名与公证。若系统无法验证开发者，请先核对来源和构建摘要里的 SHA-256，参阅 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。也可以按下文在本机从源码构建。
