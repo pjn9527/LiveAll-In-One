@@ -11,6 +11,19 @@ from viewer_main import prepare
 
 
 class ViewerPlatformTests(unittest.TestCase):
+    def test_universal_build_checks_helper_binaries_too(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              patch("build_viewer.subprocess.check_output", return_value="x86_64 arm64\n") as lipo):
+            app = Path(temp) / "LiveAIO.app"
+            node = app / "Contents/Frameworks/playwright/driver/node"
+            node.parent.mkdir(parents=True)
+            node.write_bytes(bytes.fromhex("cafebabe"))
+            node.chmod(0o755)
+            build_viewer.verify_mac_libraries(app)
+            lipo.return_value = "x86_64\n"
+            with self.assertRaisesRegex(RuntimeError, "node"):
+                build_viewer.verify_mac_libraries(app)
+
     def test_mac_architecture_check_accepts_universal_and_rejects_wrong_arch(self):
         executable = Path("LiveAIO.app/Contents/MacOS/LiveAIO")
         with patch("build_viewer.subprocess.check_output", return_value="x86_64 arm64\n") as lipo:

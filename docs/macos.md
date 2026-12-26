@@ -4,7 +4,7 @@
 
 ## 安装与使用
 
-1. 在苹果菜单的「关于本机」查看芯片。Apple M 系列选 `LiveAIO-macOS-arm64.zip`，Intel 处理器选 `LiveAIO-macOS-x86_64.zip`。
+1. 在苹果菜单的「关于本机」查看芯片。Apple M 系列选 `LiveAIO-macOS-arm64.zip`，Intel 处理器选 `LiveAIO-macOS-x86_64.zip`。带 `universal2` 的通用包包含两种架构，文件更大。
 2. 登录 GitHub，打开 [Mac 构建记录](https://github.com/pjn9527/LiveAll-In-One/actions?query=branch%3Atest%2Fmacos-viewer)，选择成功的构建，在 **Artifacts** 下载对应的 ZIP。解压后将整个 `LiveAIO.app` 拖到「应用程序」。成品无需安装 Python。
 3. 打开 **工具 → 弹幕便签**，先用示例排一首曲子。正式看播时，点 **主页 → 跟随浏览器看播 → 打开看播窗口**，进入一个直播间。
 
@@ -38,3 +38,5 @@ python3.12 -m venv .venv
 ```
 
 在 `build/viewer-dist/` 可以找到本机架构的应用、ZIP 和校验值。自检只使用虚构数据与临时浏览器配置。真实直播中的消息完整性、登录和原生 @ 仍需结合实际账号与房间验证。[更多功能](guide.md)。
+
+开发者也可用 universal2 Python 和同一套构建依赖运行 `python build_macos_universal.py`，再运行 `python tests/check_mac_bundle.py --universal`。通用包会检查应用和原生依赖是否都包含两种架构，运行测试只覆盖执行命令的那台 Mac。

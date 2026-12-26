@@ -10,11 +10,12 @@ import sys
 import tempfile
 
 
-def check(mode):
+def check(mode, *, universal=False):
     if sys.platform != "darwin":
         raise SystemExit("请在 macOS 上运行 .app 自检。")
     dist = Path(__file__).resolve().parents[1] / "build" / "viewer-dist"
-    archive = dist / f"LiveAIO-macOS-{platform.machine()}.zip"
+    label = "universal2" if universal else platform.machine()
+    archive = dist / f"LiveAIO-macOS-{label}.zip"
     with archive.open("rb") as handle:
         digest = hashlib.file_digest(handle, "sha256").hexdigest()
     assert archive.with_suffix(".zip.sha256").read_text("ascii").split()[0] == digest
@@ -47,5 +48,7 @@ def check(mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--universal", action="store_true")
     parser.add_argument("mode", nargs="?", choices=("auto", "chrome", "msedge", "both"), default="auto")
-    check(parser.parse_args().mode)
+    args = parser.parse_args()
+    check(args.mode, universal=args.universal)

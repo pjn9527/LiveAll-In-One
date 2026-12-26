@@ -36,7 +36,7 @@ def make_icon():
     return icon
 
 
-def build_command(icon):
+def build_command(icon, *, universal=False):
     mac = sys.platform == "darwin"
     command = [
         sys.executable, "-B", "-m", "PyInstaller", "--onedir" if mac else "--onefile",
@@ -49,6 +49,8 @@ def build_command(icon):
     ]
     if mac:
         command += ["--osx-bundle-identifier", "io.github.pjn9527.liveaio.viewer"]
+        if universal:
+            command += ["--target-arch", "universal2"]
     for name in ("listener.listener3", "listener.listener4", "mitmproxy", "mitmproxy_rs", "pydivert"):
         command += ["--exclude-module", name]
     # 仅打包公开资源。禁止整体复制工程、配置、登录状态和历史日志。
@@ -67,13 +69,14 @@ def verify_mac_arch(executable, arch):
     print(f"{executable.name}: {', '.join(actual)}")
 
 
-def archive_mac(dist):
+def archive_mac(dist, *, universal=False):
     """保留 .app 符号链接和执行权限，再从压缩包解出一份核对签名。"""
     app = dist / "LiveAIO.app"
     arch = platform.machine()
     if arch not in ("arm64", "x86_64"):
         raise RuntimeError(f"无法识别 Mac 架构 {arch}")
-    archive = dist / f"LiveAIO-macOS-{arch}.zip"
+    label = "universal2" if universal else arch
+    archive = dist / f"LiveAIO-macOS-{label}.zip"
     with tempfile.TemporaryDirectory(dir=BUILD) as temp:
         root = Path(temp)
         output = root / archive.name
@@ -83,11 +86,37 @@ def archive_mac(dist):
         subprocess.run(["codesign", "--verify", "--deep", "--strict", restored], check=True)
         executable = restored / "Contents" / "MacOS" / "LiveAIO"
         verify_mac_arch(executable, arch)
+        if universal:
+            verify_mac_arch(executable, "arm64" if arch == "x86_64" else "x86_64")
+            verify_mac_libraries(restored)
         output.replace(archive)
     with archive.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
     return archive
+
+
+def verify_mac_libraries(app):
+    """检查解压后的实际二进制依赖，不能只有主程序包含两种架构。"""
+    root = app / "Contents" / "Frameworks"
+    node = root / "playwright" / "driver" / "node"
+    if not os.access(node, os.X_OK):
+        raise RuntimeError("缺少 Playwright 驱动")
+    count = 0
+    for path in root.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as f:
+            magic = f.read(4).hex()
+        if magic not in {"cffaedfe", "feedfacf", "cafebabe", "cafebabf"}:
+            continue
+        archs = subprocess.check_output(["lipo", "-archs", path], text=True).split()
+        if not {"x86_64", "arm64"}.issubset(archs):
+            raise RuntimeError(f"依赖不支持双架构 {path.relative_to(app)} {archs}")
+        count += 1
+    if not count:
+        raise RuntimeError("未找到可验证的 Mac 依赖")
+    print(f"Verified {count} universal libraries and executables")
 
 
 def main():
